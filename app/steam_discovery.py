@@ -569,6 +569,18 @@ def detect_export_presets() -> list[dict[str, str]]:
     return presets
 
 
+def _clean_subprocess_env() -> dict[str, str]:
+    """Restore original LD_LIBRARY_PATH when running inside a PyInstaller bundle on Linux."""
+    env = os.environ.copy()
+    if getattr(sys, "frozen", False) and sys.platform != "win32":
+        orig = env.get("LD_LIBRARY_PATH_ORIG")
+        if orig is not None:
+            env["LD_LIBRARY_PATH"] = orig
+        else:
+            env.pop("LD_LIBRARY_PATH", None)
+    return env
+
+
 def pick_folder_dialog(initial_dir: str | None = None) -> str | None:
     """Open a native OS folder selection dialog on Linux or Windows."""
     start_dir = str(Path(initial_dir).expanduser()) if initial_dir else str(Path.home())
@@ -579,6 +591,7 @@ def pick_folder_dialog(initial_dir: str | None = None) -> str | None:
         # Prefer zenity or kdialog on Linux for native desktop integration
         import shutil as _shutil
 
+        clean_env = _clean_subprocess_env()
         if _shutil.which("zenity"):
             try:
                 proc = subprocess.run(
@@ -586,6 +599,7 @@ def pick_folder_dialog(initial_dir: str | None = None) -> str | None:
                     capture_output=True,
                     text=True,
                     timeout=120,
+                    env=clean_env,
                 )
                 if proc.returncode == 0 and proc.stdout.strip():
                     return proc.stdout.strip()
@@ -599,6 +613,7 @@ def pick_folder_dialog(initial_dir: str | None = None) -> str | None:
                     capture_output=True,
                     text=True,
                     timeout=120,
+                    env=clean_env,
                 )
                 if proc.returncode == 0 and proc.stdout.strip():
                     return proc.stdout.strip()
@@ -648,4 +663,5 @@ def reveal_in_file_manager(target_path: str) -> None:
             stderr=subprocess.DEVNULL,
             stdin=subprocess.DEVNULL,
             start_new_session=True,
+            env=_clean_subprocess_env(),
         )

@@ -1,32 +1,39 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-cd "$(dirname "$0")"
+APP_ROOT="$(cd "$(dirname "$0")" && pwd)"
+cd "$APP_ROOT"
 
 if [ ! -d ".venv" ]; then
   echo "Setting up Python virtual environment..."
-  python3 -m venv .venv
+  python3 -m venv --system-site-packages .venv
   .venv/bin/pip install --upgrade pip
   .venv/bin/pip install -r requirements.txt
+else
+  sed -i 's/include-system-site-packages = false/include-system-site-packages = true/' .venv/pyvenv.cfg 2>/dev/null || true
+  .venv/bin/pip install -q -r requirements.txt
 fi
-
-if ! .venv/bin/python -c "import PyInstaller" 2>/dev/null; then
-  echo "Installing PyInstaller..."
-  .venv/bin/pip install pyinstaller
-fi
-
-echo "Building standalone SteamVault desktop binary..."
-.venv/bin/python build.py
 
 BIN_DIR="$HOME/.local/bin"
-ICON_DIR="$HOME/.local/share/icons/hicolor/scalable/apps"
+ICON_PNG_DIR="$HOME/.local/share/icons/hicolor/256x256/apps"
+ICON_SVG_DIR="$HOME/.local/share/icons/hicolor/scalable/apps"
 APP_DIR="$HOME/.local/share/applications"
 
-mkdir -p "$BIN_DIR" "$ICON_DIR" "$APP_DIR"
+mkdir -p "$BIN_DIR" "$ICON_PNG_DIR" "$ICON_SVG_DIR" "$APP_DIR"
 
-cp -f "dist/SteamVault" "$BIN_DIR/SteamVault"
+# Install clean native launcher (instant launch, native GTK+WebKit2 window, exits cleanly on close)
+cat > "$BIN_DIR/SteamVault" <<EOF
+#!/usr/bin/env bash
+exec "$APP_ROOT/.venv/bin/python" "$APP_ROOT/run.py" "\$@"
+EOF
 chmod +x "$BIN_DIR/SteamVault"
-cp -f "assets/steamvault.svg" "$ICON_DIR/steamvault.svg"
+
+cp -f "$APP_ROOT/assets/steamvault.svg" "$ICON_SVG_DIR/steamvault.svg"
+ICON_PATH="$ICON_SVG_DIR/steamvault.svg"
+if [ -f "$APP_ROOT/assets/steamvault.png" ]; then
+  cp -f "$APP_ROOT/assets/steamvault.png" "$ICON_PNG_DIR/steamvault.png"
+  ICON_PATH="$ICON_PNG_DIR/steamvault.png"
+fi
 
 cat > "$APP_DIR/steamvault.desktop" <<EOF
 [Desktop Entry]
@@ -34,7 +41,7 @@ Name=SteamVault
 GenericName=Steam Screenshot Manager
 Comment=Browse, manage, and sync your Steam screenshots
 Exec=$BIN_DIR/SteamVault
-Icon=steamvault
+Icon=$ICON_PATH
 Terminal=false
 Type=Application
 Categories=Game;Utility;Graphics;
@@ -43,9 +50,11 @@ EOF
 
 chmod +x "$APP_DIR/steamvault.desktop"
 update-desktop-database "$APP_DIR" 2>/dev/null || true
+gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
 
 echo ""
-echo "Installed SteamVault!"
-echo "  Binary:  $BIN_DIR/SteamVault"
-echo "  Desktop: $APP_DIR/steamvault.desktop"
+echo "Installed SteamVault desktop app!"
+echo "  Launcher: $BIN_DIR/SteamVault"
+echo "  Icon:     $ICON_PATH"
+echo "  Desktop:  $APP_DIR/steamvault.desktop"
 echo "You can now launch 'SteamVault' from your Applications menu."

@@ -14,7 +14,9 @@ ROOT = Path(__file__).resolve().parent
 def main() -> None:
     sep = ";" if sys.platform == "win32" else ":"
     static_src = ROOT / "app" / "static"
-    add_data = f"{static_src}{sep}app/static"
+    assets_src = ROOT / "assets"
+    add_static = f"{static_src}{sep}app/static"
+    add_assets = f"{assets_src}{sep}assets"
 
     cmd = [
         sys.executable,
@@ -26,7 +28,9 @@ def main() -> None:
         "--name",
         "SteamVault",
         "--add-data",
-        add_data,
+        add_static,
+        "--add-data",
+        add_assets,
         "--hidden-import",
         "uvicorn.logging",
         "--hidden-import",
