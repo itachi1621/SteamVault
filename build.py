@@ -50,6 +50,9 @@ def main() -> None:
     if sys.platform == "win32":
         # Hide console window on Windows so it launches like a native desktop app
         cmd.append("--noconsole")
+        ico = ROOT / "assets" / "steamvault.ico"
+        if ico.is_file():
+            cmd.extend(["--icon", str(ico)])
 
     cmd.append(str(ROOT / "run.py"))
 
