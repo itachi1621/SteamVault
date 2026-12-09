@@ -1,0 +1,540 @@
+"""Cross-platform Steam installation and screenshot discovery (Linux & Windows)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import platform
+import subprocess
+import sys
+import urllib.request
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from .config import load_config, load_game_name_cache, save_game_name_cache
+from .vdf_parser import parse_vdf_file
+
+IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
+
+
+@dataclass
+class ScreenshotInfo:
+    id: str
+    filename: str
+    path: str
+    thumbnail_path: str | None
+    game_id: str
+    game_name: str
+    account_id: str
+    size_bytes: int
+    created_at: float
+    width: int | None = None
+    height: int | None = None
+    caption: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "filename": self.filename,
+            "path": self.path,
+            "has_thumbnail": self.thumbnail_path is not None,
+            "game_id": self.game_id,
+            "game_name": self.game_name,
+            "account_id": self.account_id,
+            "size_bytes": self.size_bytes,
+            "created_at": self.created_at,
+            "created_iso": datetime.fromtimestamp(self.created_at, tz=timezone.utc).isoformat(),
+            "width": self.width,
+            "height": self.height,
+            "caption": self.caption,
+        }
+
+
+@dataclass
+class GameInfo:
+    game_id: str
+    name: str
+    is_shortcut: bool
+    screenshot_count: int
+    total_size_bytes: int
+    latest_timestamp: float
+    account_ids: list[str]
+    screenshot_dirs: list[str]
+    local_header_path: str | None = None
+    cdn_header_url: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "game_id": self.game_id,
+            "name": self.name,
+            "is_shortcut": self.is_shortcut,
+            "screenshot_count": self.screenshot_count,
+            "total_size_bytes": self.total_size_bytes,
+            "latest_timestamp": self.latest_timestamp,
+            "account_ids": self.account_ids,
+            "screenshot_dirs": self.screenshot_dirs,
+            "has_local_header": self.local_header_path is not None,
+            "cdn_header_url": self.cdn_header_url,
+        }
+
+
+@dataclass
+class DiscoveryResult:
+    platform_name: str
+    steam_roots: list[str]
+    accounts: list[dict[str, Any]]
+    games: list[GameInfo]
+    screenshots_by_id: dict[str, ScreenshotInfo] = field(default_factory=dict)
+    screenshots_by_game: dict[str, list[ScreenshotInfo]] = field(default_factory=dict)
+    game_headers: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def total_screenshots(self) -> int:
+        return len(self.screenshots_by_id)
+
+    @property
+    def total_size_bytes(self) -> int:
+        return sum(s.size_bytes for s in self.screenshots_by_id.values())
+
+    def summary_dict(self) -> dict[str, Any]:
+        return {
+            "platform": self.platform_name,
+            "steam_roots": self.steam_roots,
+            "accounts": self.accounts,
+            "total_games": len(self.games),
+            "total_screenshots": self.total_screenshots,
+            "total_size_bytes": self.total_size_bytes,
+            "games": [g.to_dict() for g in self.games],
+        }
+
+
+def _make_screenshot_id(path: Path) -> str:
+    return hashlib.sha256(str(path.resolve()).encode("utf-8")).hexdigest()[:20]
+
+
+def _is_shortcut_id(game_id: str) -> bool:
+    """Steam non-Steam shortcuts use 64-bit IDs (> 2^32)."""
+    try:
+        return int(game_id) > 0xFFFFFFFF
+    except ValueError:
+        return True
+
+
+def _get_windows_registry_steam_paths() -> list[Path]:
+    """Query Windows Registry for Steam installation paths (no-op on Linux/macOS)."""
+    if sys.platform != "win32":
+        return []
+    paths: list[Path] = []
+    try:
+        import winreg  # type: ignore[import-not-found]
+
+        reg_locations = [
+            (winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath"),
+            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath"),
+            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Valve\Steam", "InstallPath"),
+        ]
+        for hive, subkey, value_name in reg_locations:
+            try:
+                with winreg.OpenKey(hive, subkey) as key:
+                    val, _ = winreg.QueryValueEx(key, value_name)
+                    if val:
+                        paths.append(Path(val))
+            except OSError:
+                continue
+    except Exception:
+        pass
+    return paths
+
+
+def find_steam_roots(custom_paths: list[str] | None = None) -> list[Path]:
+    """Discover all valid Steam root directories on Linux or Windows."""
+    candidates: list[Path] = []
+
+    if custom_paths:
+        for raw in custom_paths:
+            if raw and raw.strip():
+                candidates.append(Path(raw.strip()).expanduser())
+
+    home = Path.home()
+    if sys.platform == "win32":
+        candidates.extend(_get_windows_registry_steam_paths())
+        program_files_x86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
+        program_files = os.environ.get("ProgramFiles", r"C:\Program Files")
+        candidates.extend(
+            [
+                Path(program_files_x86) / "Steam",
+                Path(program_files) / "Steam",
+                Path(r"C:\Steam"),
+                Path(r"D:\Steam"),
+                Path(r"D:\Program Files (x86)\Steam"),
+                Path(r"E:\Steam"),
+            ]
+        )
+    else:
+        # Linux (and macOS fallback)
+        candidates.extend(
+            [
+                home / ".local" / "share" / "Steam",
+                home / ".steam" / "steam",
+                home / ".steam" / "debian-installation",
+                home / ".var" / "app" / "com.valvesoftware.Steam" / ".local" / "share" / "Steam",
+                home / "snap" / "steam" / "common" / ".local" / "share" / "Steam",
+                home / "Library" / "Application Support" / "Steam",
+            ]
+        )
+
+    seen: set[Path] = set()
+    valid_roots: list[Path] = []
+    for cand in candidates:
+        try:
+            if not cand.exists() or not cand.is_dir():
+                continue
+            resolved = cand.resolve()
+            if resolved in seen:
+                continue
+            # A valid Steam root has userdata/ or steamapps/
+            if (resolved / "userdata").is_dir() or (resolved / "steamapps").is_dir():
+                seen.add(resolved)
+                valid_roots.append(resolved)
+        except OSError:
+            continue
+
+    return valid_roots
+
+
+def _collect_installed_game_names(steam_roots: list[Path]) -> dict[str, str]:
+    """Read libraryfolders.vdf and appmanifest_*.acf files to map appid -> name."""
+    names: dict[str, str] = {}
+    library_dirs: set[Path] = set()
+
+    for root in steam_roots:
+        steamapps = root / "steamapps"
+        if steamapps.is_dir():
+            library_dirs.add(steamapps)
+            lib_vdf = steamapps / "libraryfolders.vdf"
+            if lib_vdf.is_file():
+                parsed = parse_vdf_file(lib_vdf)
+                folders = parsed.get("libraryfolders") or parsed.get("LibraryFolders") or {}
+                if isinstance(folders, dict):
+                    for entry in folders.values():
+                        if isinstance(entry, dict) and "path" in entry:
+                            lib_path = Path(str(entry["path"])) / "steamapps"
+                            if lib_path.is_dir():
+                                library_dirs.add(lib_path)
+
+    for lib_dir in library_dirs:
+        try:
+            for acf in lib_dir.glob("appmanifest_*.acf"):
+                parsed = parse_vdf_file(acf)
+                app_state = parsed.get("AppState") or parsed.get("appstate") or {}
+                if isinstance(app_state, dict):
+                    appid = str(app_state.get("appid", "")).strip()
+                    name = str(app_state.get("name", "")).strip()
+                    if appid and name:
+                        names[appid] = name
+        except OSError:
+            continue
+
+    return names
+
+
+def _find_local_header(steam_roots: list[Path], game_id: str) -> str | None:
+    """Locate cached Steam library header image for a game if available locally."""
+    for root in steam_roots:
+        cache_dir = root / "appcache" / "librarycache"
+        if not cache_dir.is_dir():
+            continue
+        candidates = [
+            cache_dir / f"{game_id}_header.jpg",
+            cache_dir / game_id / "header.jpg",
+            cache_dir / f"{game_id}_library_600x900.jpg",
+            cache_dir / f"{game_id}_library_hero.jpg",
+        ]
+        for cand in candidates:
+            if cand.is_file():
+                return str(cand)
+    return None
+
+
+def _fetch_steam_store_name(game_id: str) -> str | None:
+    """Best-effort lookup of a Steam game's name via Steam Store public API."""
+    if _is_shortcut_id(game_id):
+        return None
+    url = f"https://store.steampowered.com/api/appdetails?appids={game_id}&filters=basic"
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "SteamScreenshotManager/1.0"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=3.5) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        entry = data.get(str(game_id), {})
+        if entry.get("success") and isinstance(entry.get("data"), dict):
+            name = entry["data"].get("name")
+            if name:
+                return str(name)
+    except Exception:
+        pass
+    return None
+
+
+def _parse_account_persona(steam_root: Path, account_id: str) -> str | None:
+    """Try to read the Steam account's persona name from localconfig.vdf."""
+    local_cfg = steam_root / "userdata" / account_id / "config" / "localconfig.vdf"
+    if not local_cfg.is_file():
+        return None
+    parsed = parse_vdf_file(local_cfg)
+    store = parsed.get("UserLocalConfigStore") or {}
+    if isinstance(store, dict):
+        friends = store.get("friends") or {}
+        if isinstance(friends, dict):
+            name = friends.get("PersonaName")
+            if name:
+                return str(name)
+    return None
+
+
+def _parse_timestamp_from_filename(filename: str) -> float | None:
+    """Parse Steam screenshot filename format YYYYMMDDHHMMSS_N.jpg."""
+    stem = Path(filename).stem
+    part = stem.split("_")[0]
+    if len(part) == 14 and part.isdigit():
+        try:
+            dt = datetime.strptime(part, "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc)
+            return dt.timestamp()
+        except ValueError:
+            return None
+    return None
+
+
+def discover_screenshots(
+    custom_paths: list[str] | None = None,
+    resolve_online_names: bool | None = None,
+) -> DiscoveryResult:
+    """Scan Steam roots and return all games that have screenshots and their images."""
+    cfg = load_config()
+    if custom_paths is None:
+        custom_paths = cfg.get("custom_steam_paths", [])
+    if resolve_online_names is None:
+        resolve_online_names = bool(cfg.get("resolve_online_names", True))
+
+    steam_roots = find_steam_roots(custom_paths)
+    installed_names = _collect_installed_game_names(steam_roots)
+    cached_names = load_game_name_cache()
+    cache_dirty = False
+
+    shortcut_names: dict[str, str] = {}
+    accounts_info: list[dict[str, Any]] = []
+    raw_game_screenshots: dict[str, list[ScreenshotInfo]] = {}
+    game_accounts: dict[str, set[str]] = {}
+    game_dirs: dict[str, set[str]] = {}
+    screenshots_by_id: dict[str, ScreenshotInfo] = {}
+
+    for root in steam_roots:
+        userdata_dir = root / "userdata"
+        if not userdata_dir.is_dir():
+            continue
+
+        for account_dir in sorted(userdata_dir.iterdir()):
+            if not account_dir.is_dir() or not account_dir.name.isdigit():
+                continue
+
+            account_id = account_dir.name
+            s760 = account_dir / "760"
+            remote_dir = s760 / "remote"
+            if not remote_dir.is_dir():
+                continue
+
+            # Parse screenshots.vdf for shortcut names & screenshot metadata
+            vdf_meta: dict[str, dict[str, Any]] = {}
+            vdf_path = s760 / "screenshots.vdf"
+            if vdf_path.is_file():
+                parsed_vdf = parse_vdf_file(vdf_path)
+                root_block = parsed_vdf.get("screenshots") or parsed_vdf.get("Screenshots") or {}
+                if isinstance(root_block, dict):
+                    snames = root_block.get("shortcutnames") or {}
+                    if isinstance(snames, dict):
+                        for sid, sname in snames.items():
+                            if sname:
+                                shortcut_names[str(sid)] = str(sname)
+                    for gid, entries in root_block.items():
+                        if gid.lower() == "shortcutnames" or not isinstance(entries, dict):
+                            continue
+                        for entry in entries.values():
+                            if isinstance(entry, dict) and "filename" in entry:
+                                fname = Path(str(entry["filename"])).name
+                                vdf_meta[f"{gid}/{fname}"] = entry
+
+            account_shot_count = 0
+            for game_dir in sorted(remote_dir.iterdir()):
+                if not game_dir.is_dir():
+                    continue
+                game_id = game_dir.name
+                shots_dir = game_dir / "screenshots"
+                if not shots_dir.is_dir():
+                    continue
+
+                thumbs_dir = shots_dir / "thumbnails"
+                found_in_dir: list[ScreenshotInfo] = []
+
+                try:
+                    entries = sorted(shots_dir.iterdir())
+                except OSError:
+                    continue
+
+                for img_path in entries:
+                    if not img_path.is_file():
+                        continue
+                    if img_path.suffix.lower() not in IMAGE_EXTENSIONS:
+                        continue
+
+                    try:
+                        stat = img_path.stat()
+                    except OSError:
+                        continue
+
+                    thumb_candidate = thumbs_dir / img_path.name
+                    thumb_path = str(thumb_candidate) if thumb_candidate.is_file() else None
+
+                    meta = vdf_meta.get(f"{game_id}/{img_path.name}", {})
+                    width = int(meta["width"]) if str(meta.get("width", "")).isdigit() else None
+                    height = int(meta["height"]) if str(meta.get("height", "")).isdigit() else None
+                    caption = str(meta.get("caption", "")).strip()
+
+                    created_ts: float
+                    if str(meta.get("creation", "")).isdigit():
+                        created_ts = float(meta["creation"])
+                    else:
+                        parsed_ts = _parse_timestamp_from_filename(img_path.name)
+                        created_ts = parsed_ts if parsed_ts is not None else stat.st_mtime
+
+                    shot_id = _make_screenshot_id(img_path)
+                    if shot_id in screenshots_by_id:
+                        continue
+
+                    shot = ScreenshotInfo(
+                        id=shot_id,
+                        filename=img_path.name,
+                        path=str(img_path),
+                        thumbnail_path=thumb_path,
+                        game_id=game_id,
+                        game_name="",  # filled after name resolution
+                        account_id=account_id,
+                        size_bytes=stat.st_size,
+                        created_at=created_ts,
+                        width=width,
+                        height=height,
+                        caption=caption,
+                    )
+                    found_in_dir.append(shot)
+                    screenshots_by_id[shot_id] = shot
+
+                if found_in_dir:
+                    account_shot_count += len(found_in_dir)
+                    raw_game_screenshots.setdefault(game_id, []).extend(found_in_dir)
+                    game_accounts.setdefault(game_id, set()).add(account_id)
+                    game_dirs.setdefault(game_id, set()).add(str(shots_dir))
+
+            accounts_info.append(
+                {
+                    "account_id": account_id,
+                    "persona_name": _parse_account_persona(root, account_id) or f"Account {account_id}",
+                    "steam_root": str(root),
+                    "screenshot_count": account_shot_count,
+                }
+            )
+
+    # Resolve game names and assemble GameInfo list (only games with >= 1 screenshot)
+    games: list[GameInfo] = []
+    game_headers: dict[str, str] = {}
+
+    for game_id, shots in raw_game_screenshots.items():
+        if not shots:
+            continue
+
+        is_shortcut = _is_shortcut_id(game_id)
+        name = (
+            installed_names.get(game_id)
+            or shortcut_names.get(game_id)
+            or cached_names.get(game_id)
+        )
+
+        if not name and not is_shortcut and resolve_online_names:
+            fetched = _fetch_steam_store_name(game_id)
+            if fetched:
+                name = fetched
+                cached_names[game_id] = fetched
+                cache_dirty = True
+
+        if not name:
+            name = f"Non-Steam Shortcut ({game_id[-6:]})" if is_shortcut else f"Steam App {game_id}"
+
+        # Sort screenshots newest first
+        shots.sort(key=lambda s: s.created_at, reverse=True)
+        for s in shots:
+            s.game_name = name
+
+        local_header = _find_local_header(steam_roots, game_id)
+        if local_header:
+            game_headers[game_id] = local_header
+
+        cdn_url = (
+            None
+            if is_shortcut
+            else f"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{game_id}/header.jpg"
+        )
+
+        games.append(
+            GameInfo(
+                game_id=game_id,
+                name=name,
+                is_shortcut=is_shortcut,
+                screenshot_count=len(shots),
+                total_size_bytes=sum(s.size_bytes for s in shots),
+                latest_timestamp=shots[0].created_at,
+                account_ids=sorted(game_accounts.get(game_id, set())),
+                screenshot_dirs=sorted(game_dirs.get(game_id, set())),
+                local_header_path=local_header,
+                cdn_header_url=cdn_url,
+            )
+        )
+
+    if cache_dirty:
+        save_game_name_cache(cached_names)
+
+    # Sort games by latest screenshot timestamp descending
+    games.sort(key=lambda g: (g.latest_timestamp, g.screenshot_count), reverse=True)
+
+    return DiscoveryResult(
+        platform_name=platform.system(),
+        steam_roots=[str(r) for r in steam_roots],
+        accounts=accounts_info,
+        games=games,
+        screenshots_by_id=screenshots_by_id,
+        screenshots_by_game=raw_game_screenshots,
+        game_headers=game_headers,
+    )
+
+
+def reveal_in_file_manager(target_path: str) -> None:
+    """Open a file or directory in the OS file manager (Linux or Windows)."""
+    path = Path(target_path)
+    if not path.exists():
+        raise FileNotFoundError(f"Path does not exist: {target_path}")
+
+    if sys.platform == "win32":
+        if path.is_file():
+            subprocess.Popen(["explorer", "/select,", str(path)])
+        else:
+            os.startfile(str(path))  # type: ignore[attr-defined]
+    elif sys.platform == "darwin":
+        if path.is_file():
+            subprocess.Popen(["open", "-R", str(path)])
+        else:
+            subprocess.Popen(["open", str(path)])
+    else:
+        folder = path.parent if path.is_file() else path
+        subprocess.Popen(["xdg-open", str(folder)])
