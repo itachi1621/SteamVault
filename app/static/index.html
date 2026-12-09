@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Steam Screenshot Manager</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="3" y="4" width="18" height="14" rx="3" />
+            <circle cx="9" cy="10" r="2" />
+            <path d="M21 15l-5-4-4 3-3-2-6 5" />
+          </svg>
+        </div>
+        <div class="brand-text">
+          <h1>SteamVault</h1>
+          <span class="subtitle">Screenshot Manager</span>
+        </div>
+        <button id="btn-refresh" class="icon-btn" title="Rescan Steam folders" aria-label="Rescan Steam folders">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+            <polyline points="21 3 21 9 15 9" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="stats-strip" id="stats-strip">
+        <div class="stat-pill"><strong id="stat-games">0</strong><span>Games</span></div>
+        <div class="stat-pill"><strong id="stat-shots">0</strong><span>Shots</span></div>
+        <div class="stat-pill"><strong id="stat-size">0 MB</strong><span>Total</span></div>
+      </div>
+
+      <div class="sidebar-controls">
+        <div class="search-box">
+          <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="11" cy="11" r="7" />
+            <line x1="21" y1="21" x2="16.65" y2="16.65" />
+          </svg>
+          <input id="game-search" type="text" placeholder="Filter games..." autocomplete="off" />
+        </div>
+        <div class="filter-row">
+          <select id="game-sort" aria-label="Sort games">
+            <option value="recent">Most Recent</option>
+            <option value="count">Most Screenshots</option>
+            <option value="name">Name (A–Z)</option>
+            <option value="size">Largest Size</option>
+          </select>
+          <select id="account-filter" aria-label="Filter by Steam account" class="hidden"></select>
+        </div>
+      </div>
+
+      <div class="game-list" id="game-list">
+        <div class="loading-placeholder">Scanning Steam libraries...</div>
+      </div>
+
+      <div class="sidebar-footer">
+        <button id="btn-open-drive" class="footer-btn">
+          <span class="status-dot" id="drive-status-dot"></span>
+          <span id="drive-status-label">Google Drive</span>
+        </button>
+        <button id="btn-open-settings" class="footer-btn">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z" />
+          </svg>
+          <span>Paths</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Panel -->
+    <main class="main-panel">
+      <!-- Game Hero Header -->
+      <header class="game-hero" id="game-hero">
+        <div class="hero-backdrop" id="hero-backdrop"></div>
+        <div class="hero-content">
+          <div class="hero-info">
+            <div class="hero-badges">
+              <span class="badge badge-appid" id="hero-appid">—</span>
+              <span class="badge badge-platform" id="hero-platform">—</span>
+            </div>
+            <h2 id="hero-title">Select a game</h2>
+            <p class="hero-meta" id="hero-meta">Discovering your Steam screenshot folders...</p>
+            <button id="hero-path-btn" class="path-chip hidden" title="Open folder in file manager">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+              </svg>
+              <span id="hero-path-text"></span>
+            </button>
+          </div>
+          <div class="hero-actions">
+            <button id="btn-upload-game" class="btn btn-primary" disabled>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="17 8 12 3 7 8" />
+                <line x1="12" y1="3" x2="12" y2="15" />
+              </svg>
+              <span>Upload Game to Drive</span>
+            </button>
+            <button id="btn-open-folder" class="btn btn-secondary" disabled>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+              </svg>
+              <span>Open Folder</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <!-- Toolbar -->
+      <div class="toolbar">
+        <div class="toolbar-left">
+          <button id="btn-select-all" class="btn btn-ghost btn-sm">Select All</button>
+          <button id="btn-clear-selection" class="btn btn-ghost btn-sm hidden">Clear</button>
+          <span id="selection-count" class="selection-label"></span>
+        </div>
+        <div class="toolbar-actions hidden" id="selection-actions">
+          <button id="btn-upload-selected" class="btn btn-primary btn-sm">Upload Selected to Drive</button>
+          <button id="btn-export-selected" class="btn btn-secondary btn-sm">Export Copy</button>
+          <button id="btn-delete-selected" class="btn btn-danger btn-sm">Delete</button>
+        </div>
+        <div class="toolbar-right">
+          <div class="density-toggle" role="group" aria-label="Grid size">
+            <button class="density-btn" data-size="sm" title="Compact grid">S</button>
+            <button class="density-btn active" data-size="md" title="Balanced grid">M</button>
+            <button class="density-btn" data-size="lg" title="Large grid">L</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Active Upload Banner -->
+      <div class="upload-banner hidden" id="upload-banner">
+        <div class="upload-banner-top">
+          <span id="upload-banner-title">Uploading to Google Drive...</span>
+          <span id="upload-banner-counts">0 / 0</span>
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill" id="upload-progress-fill" style="width: 0%"></div>
+        </div>
+        <div class="upload-banner-bottom">
+          <span id="upload-banner-file" class="muted"></span>
+          <a id="upload-banner-link" class="drive-link hidden" target="_blank" rel="noopener noreferrer">Open in Google Drive ↗</a>
+        </div>
+      </div>
+
+      <!-- Screenshot Grid -->
+      <section class="gallery-wrap">
+        <div class="gallery-grid size-md" id="gallery-grid"></div>
+        <div class="empty-state hidden" id="empty-state">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+            <rect x="3" y="4" width="18" height="14" rx="3" />
+            <circle cx="9" cy="10" r="2" />
+            <path d="M21 15l-5-4-4 3-3-2-6 5" />
+          </svg>
+          <h3 id="empty-title">No screenshots found</h3>
+          <p id="empty-desc">Add a custom Steam folder in Paths &amp; Discovery if your Steam library is in a non-default location.</p>
+          <button id="btn-empty-settings" class="btn btn-secondary">Configure Steam Paths</button>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Lightbox Modal -->
+  <div class="modal-backdrop hidden" id="lightbox-modal">
+    <div class="lightbox">
+      <button class="lightbox-close" id="lightbox-close" aria-label="Close">×</button>
+      <button class="lightbox-nav prev" id="lightbox-prev" aria-label="Previous">‹</button>
+      <div class="lightbox-stage">
+        <img id="lightbox-img" alt="Screenshot preview" />
+      </div>
+      <button class="lightbox-nav next" id="lightbox-next" aria-label="Next">›</button>
+      <div class="lightbox-footer">
+        <div class="lightbox-meta">
+          <strong id="lightbox-filename"></strong>
+          <span id="lightbox-details"></span>
+        </div>
+        <div class="lightbox-actions">
+          <button id="lightbox-upload" class="btn btn-primary btn-sm">Upload to Drive</button>
+          <button id="lightbox-reveal" class="btn btn-secondary btn-sm">Show in Folder</button>
+          <a id="lightbox-download" class="btn btn-secondary btn-sm" download>Download</a>
+          <button id="lightbox-delete" class="btn btn-danger btn-sm">Delete</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Google Drive Modal -->
+  <div class="modal-backdrop hidden" id="drive-modal">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Google Drive Integration</h3>
+        <button class="icon-btn modal-close" data-close="drive-modal">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="drive-status-card" id="drive-modal-status">
+          <span class="status-dot" id="modal-drive-dot"></span>
+          <div>
+            <strong id="modal-drive-title">Checking status...</strong>
+            <p id="modal-drive-desc" class="muted"></p>
+          </div>
+        </div>
+
+        <div class="setup-section" id="drive-creds-section">
+          <h4>1. OAuth Credentials (<code>credentials.json</code>)</h4>
+          <p class="muted small">
+            Create an OAuth 2.0 <strong>Desktop app</strong> client in Google Cloud Console with the
+            <strong>Google Drive API</strong> enabled, then upload the downloaded JSON file below.
+          </p>
+          <label class="file-drop" for="credentials-file-input">
+            <input type="file" id="credentials-file-input" accept=".json,application/json" />
+            <span id="credentials-drop-label">Click to select <strong>credentials.json</strong></span>
+          </label>
+        </div>
+
+        <div class="setup-section">
+          <h4>2. Connect &amp; Upload Folder</h4>
+          <div class="form-group">
+            <label for="drive-folder-input">Google Drive Root Folder</label>
+            <input id="drive-folder-input" type="text" placeholder="Steam Screenshots" />
+            <span class="hint">Screenshots are organized into <code>&lt;Root Folder&gt;/&lt;Game Name&gt;/</code>.</span>
+          </div>
+          <label class="checkbox-row">
+            <input type="checkbox" id="drive-skip-duplicates" checked />
+            <span>Skip files that already exist in the target Drive folder</span>
+          </label>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-drive-disconnect" class="btn btn-danger hidden">Disconnect</button>
+        <div class="spacer"></div>
+        <button id="btn-drive-save-folder" class="btn btn-secondary">Save Folder</button>
+        <button id="btn-drive-connect" class="btn btn-primary">Connect Google Drive</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings & Discovery Modal -->
+  <div class="modal-backdrop hidden" id="settings-modal">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Steam Discovery &amp; Paths</h3>
+        <button class="icon-btn modal-close" data-close="settings-modal">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="setup-section">
+          <h4>Detected Steam Installations</h4>
+          <div id="detected-roots-list" class="chip-list"></div>
+        </div>
+
+        <div class="setup-section">
+          <h4>Detected Steam Accounts</h4>
+          <div id="detected-accounts-list" class="chip-list"></div>
+        </div>
+
+        <div class="setup-section">
+          <h4>Custom Steam Paths</h4>
+          <p class="muted small">Add extra Steam installation folders (one per line) for Linux or Windows.</p>
+          <textarea id="custom-paths-input" rows="3" placeholder="/mnt/games/Steam&#10;D:\Steam"></textarea>
+        </div>
+
+        <label class="checkbox-row">
+          <input type="checkbox" id="resolve-online-checkbox" checked />
+          <span>Resolve uninstalled Steam game names via Steam Store API (cached locally)</span>
+        </label>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-ghost modal-close" data-close="settings-modal">Cancel</button>
+        <button id="btn-save-settings" class="btn btn-primary">Save &amp; Rescan</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Export Modal -->
+  <div class="modal-backdrop hidden" id="export-modal">
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <h3>Export Selected Screenshots</h3>
+        <button class="icon-btn modal-close" data-close="export-modal">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-group">
+          <label for="export-dest-input">Destination Folder</label>
+          <input id="export-dest-input" type="text" placeholder="~/Pictures/SteamExports" />
+        </div>
+        <label class="checkbox-row">
+          <input type="checkbox" id="export-organize-checkbox" checked />
+          <span>Create subfolders by game name</span>
+        </label>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-ghost modal-close" data-close="export-modal">Cancel</button>
+        <button id="btn-confirm-export" class="btn btn-primary">Export Copy</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div class="toast-container" id="toast-container"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

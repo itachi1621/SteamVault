@@ -1,0 +1,833 @@
+/* SteamVault — Steam Screenshot Manager Frontend */
+
+const state = {
+  discovery: null,
+  selectedGameId: null,
+  screenshots: [],
+  selectedIds: new Set(),
+  lastClickedIndex: null,
+  lightboxIndex: -1,
+  driveStatus: null,
+  activeJobId: null,
+  jobTimer: null,
+  authPollTimer: null,
+  searchQuery: "",
+  sortBy: "recent",
+  accountFilter: "",
+};
+
+const $ = (id) => document.getElementById(id);
+
+function formatBytes(bytes) {
+  if (!bytes || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB"];
+  let idx = 0;
+  let val = bytes;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx++;
+  }
+  return `${val.toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
+}
+
+function formatDate(ts) {
+  if (!ts) return "";
+  const d = new Date(ts * 1000);
+  return d.toLocaleDateString(undefined, {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+  });
+}
+
+function formatDateTime(ts) {
+  if (!ts) return "";
+  const d = new Date(ts * 1000);
+  return d.toLocaleString(undefined, {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function initials(name) {
+  return (name || "?")
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((w) => w[0] || "")
+    .join("")
+    .toUpperCase();
+}
+
+function toast(message, type = "info") {
+  const container = $("toast-container");
+  const el = document.createElement("div");
+  el.className = `toast ${type}`;
+  el.textContent = message;
+  container.appendChild(el);
+  setTimeout(() => {
+    el.style.opacity = "0";
+    el.style.transform = "translateY(8px)";
+    el.style.transition = "all 0.2s ease";
+    setTimeout(() => el.remove(), 220);
+  }, 3600);
+}
+
+async function api(path, options = {}) {
+  const res = await fetch(path, options);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.detail || `Request failed (${res.status})`);
+  }
+  return data;
+}
+
+function getGameHeaderUrl(game) {
+  if (game.has_local_header) {
+    return `/api/games/${encodeURIComponent(game.game_id)}/header`;
+  }
+  return game.cdn_header_url || null;
+}
+
+/* ---------- Discovery & Sidebar ---------- */
+
+async function loadDiscovery(refresh = false) {
+  const btn = $("btn-refresh");
+  btn.classList.add("spinning");
+  try {
+    const data = await api(`/api/discovery${refresh ? "?refresh=true" : ""}`);
+    state.discovery = data;
+
+    $("stat-games").textContent = data.total_games;
+    $("stat-shots").textContent = data.total_screenshots;
+    $("stat-size").textContent = formatBytes(data.total_size_bytes);
+    $("hero-platform").textContent = data.platform || "Local";
+
+    populateAccountFilter(data.accounts || []);
+    renderGameList();
+
+    const games = getFilteredGames();
+    if (games.length > 0) {
+      const stillExists = games.some((g) => g.game_id === state.selectedGameId);
+      const targetId = stillExists ? state.selectedGameId : games[0].game_id;
+      await selectGame(targetId);
+    } else {
+      state.selectedGameId = null;
+      state.screenshots = [];
+      renderEmptyState(
+        data.steam_roots.length === 0
+          ? "No Steam installation detected"
+          : "No games with screenshots found",
+        data.steam_roots.length === 0
+          ? "Click Paths to add your Steam installation folder manually."
+          : "Take some screenshots in Steam (F12) or add another Steam folder in Paths."
+      );
+    }
+    if (refresh) toast("Steam libraries rescanned", "success");
+  } catch (err) {
+    toast(err.message, "error");
+  } finally {
+    btn.classList.remove("spinning");
+  }
+}
+
+function populateAccountFilter(accounts) {
+  const sel = $("account-filter");
+  if (accounts.length <= 1) {
+    sel.classList.add("hidden");
+    state.accountFilter = "";
+    return;
+  }
+  sel.classList.remove("hidden");
+  sel.innerHTML = `<option value="">All Accounts (${accounts.length})</option>`;
+  for (const acc of accounts) {
+    const opt = document.createElement("option");
+    opt.value = acc.account_id;
+    opt.textContent = `${acc.persona_name} (${acc.screenshot_count})`;
+    sel.appendChild(opt);
+  }
+  sel.value = state.accountFilter;
+}
+
+function getFilteredGames() {
+  if (!state.discovery) return [];
+  let games = [...state.discovery.games];
+  if (state.accountFilter) {
+    games = games.filter((g) => g.account_ids.includes(state.accountFilter));
+  }
+  if (state.searchQuery) {
+    const q = state.searchQuery.toLowerCase();
+    games = games.filter(
+      (g) => g.name.toLowerCase().includes(q) || g.game_id.toLowerCase().includes(q)
+    );
+  }
+  if (state.sortBy === "count") {
+    games.sort((a, b) => b.screenshot_count - a.screenshot_count);
+  } else if (state.sortBy === "name") {
+    games.sort((a, b) => a.name.localeCompare(b.name));
+  } else if (state.sortBy === "size") {
+    games.sort((a, b) => b.total_size_bytes - a.total_size_bytes);
+  } else {
+    games.sort((a, b) => b.latest_timestamp - a.latest_timestamp);
+  }
+  return games;
+}
+
+function renderGameList() {
+  const list = $("game-list");
+  const games = getFilteredGames();
+  list.innerHTML = "";
+
+  if (games.length === 0) {
+    list.innerHTML = `<div class="loading-placeholder">No matching games</div>`;
+    return;
+  }
+
+  for (const game of games) {
+    const btn = document.createElement("button");
+    btn.className = `game-item${game.game_id === state.selectedGameId ? " active" : ""}`;
+    btn.dataset.gameId = game.game_id;
+
+    const headerUrl = getGameHeaderUrl(game);
+    const thumbEl = document.createElement(headerUrl ? "img" : "div");
+    if (headerUrl) {
+      thumbEl.className = "game-thumb";
+      thumbEl.src = headerUrl;
+      thumbEl.alt = "";
+      thumbEl.loading = "lazy";
+      thumbEl.onerror = () => {
+        const fb = document.createElement("div");
+        fb.className = "game-thumb-fallback";
+        fb.textContent = initials(game.name);
+        thumbEl.replaceWith(fb);
+      };
+    } else {
+      thumbEl.className = "game-thumb-fallback";
+      thumbEl.textContent = initials(game.name);
+    }
+
+    const info = document.createElement("div");
+    info.className = "game-item-info";
+    info.innerHTML = `
+      <div class="game-item-name"></div>
+      <div class="game-item-sub"><span>${formatBytes(game.total_size_bytes)}</span><span>${formatDate(game.latest_timestamp)}</span></div>
+    `;
+    info.querySelector(".game-item-name").textContent = game.name;
+
+    const badge = document.createElement("span");
+    badge.className = "count-badge";
+    badge.textContent = game.screenshot_count;
+
+    btn.append(thumbEl, info, badge);
+    btn.addEventListener("click", () => selectGame(game.game_id));
+    list.appendChild(btn);
+  }
+}
+
+/* ---------- Game View & Gallery ---------- */
+
+async function selectGame(gameId) {
+  state.selectedGameId = gameId;
+  state.selectedIds.clear();
+  state.lastClickedIndex = null;
+  updateSelectionUI();
+
+  document.querySelectorAll(".game-item").forEach((el) => {
+    el.classList.toggle("active", el.dataset.gameId === gameId);
+  });
+
+  try {
+    const qs = state.accountFilter ? `?account_id=${encodeURIComponent(state.accountFilter)}` : "";
+    const data = await api(`/api/games/${encodeURIComponent(gameId)}/screenshots${qs}`);
+    state.screenshots = data.screenshots || [];
+    renderHero(data.game);
+    renderGallery();
+  } catch (err) {
+    toast(err.message, "error");
+  }
+}
+
+function renderHero(game) {
+  $("hero-title").textContent = game.name;
+  $("hero-appid").textContent = game.is_shortcut ? "Non-Steam Shortcut" : `App ID ${game.game_id}`;
+  $("hero-meta").textContent = `${game.screenshot_count} screenshot${game.screenshot_count === 1 ? "" : "s"} · ${formatBytes(game.total_size_bytes)} · Latest ${formatDate(game.latest_timestamp)}`;
+
+  const headerUrl = getGameHeaderUrl(game);
+  $("hero-backdrop").style.backgroundImage = headerUrl ? `url("${headerUrl}")` : "none";
+
+  const pathBtn = $("hero-path-btn");
+  if (game.screenshot_dirs && game.screenshot_dirs.length > 0) {
+    pathBtn.classList.remove("hidden");
+    $("hero-path-text").textContent = game.screenshot_dirs[0];
+  } else {
+    pathBtn.classList.add("hidden");
+  }
+
+  $("btn-upload-game").disabled = game.screenshot_count === 0;
+  $("btn-open-folder").disabled = !game.screenshot_dirs || game.screenshot_dirs.length === 0;
+}
+
+function renderEmptyState(title, desc) {
+  $("gallery-grid").innerHTML = "";
+  $("empty-title").textContent = title;
+  $("empty-desc").textContent = desc;
+  $("empty-state").classList.remove("hidden");
+  $("btn-upload-game").disabled = true;
+  $("btn-open-folder").disabled = true;
+}
+
+function renderGallery() {
+  const grid = $("gallery-grid");
+  grid.innerHTML = "";
+
+  if (state.screenshots.length === 0) {
+    renderEmptyState("No screenshots in this view", "Try clearing your account filter or rescanning.");
+    return;
+  }
+
+  $("empty-state").classList.add("hidden");
+
+  state.screenshots.forEach((shot, index) => {
+    const card = document.createElement("article");
+    card.className = `shot-card${state.selectedIds.has(shot.id) ? " selected" : ""}`;
+    card.dataset.id = shot.id;
+
+    const resText = shot.width && shot.height ? `${shot.width}×${shot.height}` : "";
+
+    card.innerHTML = `
+      <div class="shot-media">
+        <div class="shot-check" title="Select screenshot">✓</div>
+        <img src="/api/screenshots/${encodeURIComponent(shot.id)}/thumb" alt="${shot.filename}" loading="lazy" />
+        ${resText ? `<span class="shot-res">${resText}</span>` : ""}
+      </div>
+      <div class="shot-footer">
+        <span class="shot-date">${formatDateTime(shot.created_at)}</span>
+        <span class="shot-size">${formatBytes(shot.size_bytes)}</span>
+      </div>
+    `;
+
+    const checkEl = card.querySelector(".shot-check");
+    checkEl.addEventListener("click", (e) => {
+      e.stopPropagation();
+      toggleSelection(shot.id, index, e.shiftKey);
+    });
+
+    card.addEventListener("click", (e) => {
+      if (e.ctrlKey || e.metaKey || e.shiftKey) {
+        toggleSelection(shot.id, index, e.shiftKey);
+      } else {
+        openLightbox(index);
+      }
+    });
+
+    grid.appendChild(card);
+  });
+}
+
+function toggleSelection(id, index, isShift) {
+  if (isShift && state.lastClickedIndex !== null) {
+    const start = Math.min(state.lastClickedIndex, index);
+    const end = Math.max(state.lastClickedIndex, index);
+    for (let i = start; i <= end; i++) {
+      state.selectedIds.add(state.screenshots[i].id);
+    }
+  } else {
+    if (state.selectedIds.has(id)) {
+      state.selectedIds.delete(id);
+    } else {
+      state.selectedIds.add(id);
+    }
+  }
+  state.lastClickedIndex = index;
+  syncSelectionDOM();
+  updateSelectionUI();
+}
+
+function syncSelectionDOM() {
+  document.querySelectorAll(".shot-card").forEach((el) => {
+    el.classList.toggle("selected", state.selectedIds.has(el.dataset.id));
+  });
+}
+
+function updateSelectionUI() {
+  const count = state.selectedIds.size;
+  const hasSel = count > 0;
+  $("selection-actions").classList.toggle("hidden", !hasSel);
+  $("btn-clear-selection").classList.toggle("hidden", !hasSel);
+  $("selection-count").textContent = hasSel ? `${count} selected` : "";
+}
+
+/* ---------- Lightbox ---------- */
+
+function openLightbox(index) {
+  if (index < 0 || index >= state.screenshots.length) return;
+  state.lightboxIndex = index;
+  const shot = state.screenshots[index];
+  $("lightbox-img").src = `/api/screenshots/${encodeURIComponent(shot.id)}/image`;
+  $("lightbox-filename").textContent = shot.filename;
+  const res = shot.width && shot.height ? `${shot.width}×${shot.height} · ` : "";
+  $("lightbox-details").textContent = `${shot.game_name} · ${res}${formatBytes(shot.size_bytes)} · ${formatDateTime(shot.created_at)}`;
+  $("lightbox-download").href = `/api/screenshots/${encodeURIComponent(shot.id)}/image`;
+  $("lightbox-download").download = shot.filename;
+  $("lightbox-modal").classList.remove("hidden");
+}
+
+function closeLightbox() {
+  $("lightbox-modal").classList.add("hidden");
+  $("lightbox-img").src = "";
+  state.lightboxIndex = -1;
+}
+
+function stepLightbox(delta) {
+  if (state.lightboxIndex < 0 || state.screenshots.length === 0) return;
+  const next = (state.lightboxIndex + delta + state.screenshots.length) % state.screenshots.length;
+  openLightbox(next);
+}
+
+/* ---------- File Operations ---------- */
+
+async function revealFolder(payload) {
+  try {
+    await api("/api/screenshots/reveal", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  } catch (err) {
+    toast(err.message, "error");
+  }
+}
+
+async function deleteScreenshots(ids) {
+  if (!ids.length) return;
+  const ok = confirm(
+    `Permanently delete ${ids.length} screenshot${ids.length === 1 ? "" : "s"} from disk? This cannot be undone.`
+  );
+  if (!ok) return;
+
+  try {
+    const res = await api("/api/screenshots/delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ screenshot_ids: ids }),
+    });
+    toast(`Deleted ${res.deleted} screenshot${res.deleted === 1 ? "" : "s"}`, "success");
+    closeLightbox();
+    await loadDiscovery(false);
+  } catch (err) {
+    toast(err.message, "error");
+  }
+}
+
+/* ---------- Google Drive ---------- */
+
+async function refreshDriveStatus() {
+  try {
+    const st = await api("/api/drive/status");
+    state.driveStatus = st;
+    const dot = $("drive-status-dot");
+    const modalDot = $("modal-drive-dot");
+    dot.className = "status-dot";
+    modalDot.className = "status-dot";
+
+    $("drive-folder-input").value = st.drive_root_folder || "Steam Screenshots";
+
+    if (st.authenticated) {
+      dot.classList.add("connected");
+      modalDot.classList.add("connected");
+      $("drive-status-label").textContent = "Drive Connected";
+      $("modal-drive-title").textContent = "Connected to Google Drive";
+      $("modal-drive-desc").textContent = `Uploading to "${st.drive_root_folder}" in your Drive.`;
+      $("btn-drive-connect").textContent = "Reconnect";
+      $("btn-drive-disconnect").classList.remove("hidden");
+    } else if (st.has_credentials) {
+      dot.classList.add("ready");
+      modalDot.classList.add("ready");
+      $("drive-status-label").textContent = "Drive Ready";
+      $("modal-drive-title").textContent = st.auth_in_progress
+        ? "Waiting for browser authorization..."
+        : "Credentials loaded — ready to connect";
+      $("modal-drive-desc").textContent = st.auth_error
+        ? `Last error: ${st.auth_error}`
+        : "Click Connect Google Drive to authorize access.";
+      $("btn-drive-connect").textContent = "Connect Google Drive";
+      $("btn-drive-disconnect").classList.add("hidden");
+    } else {
+      $("drive-status-label").textContent = "Google Drive";
+      $("modal-drive-title").textContent = "Not configured";
+      $("modal-drive-desc").textContent = "Upload your Google Cloud OAuth credentials.json to get started.";
+      $("btn-drive-connect").textContent = "Connect Google Drive";
+      $("btn-drive-disconnect").classList.add("hidden");
+    }
+
+    if (st.has_credentials) {
+      $("credentials-drop-label").innerHTML = "<strong>credentials.json</strong> loaded (click to replace)";
+    }
+
+    return st;
+  } catch (err) {
+    toast(err.message, "error");
+    return null;
+  }
+}
+
+async function triggerDriveUpload(payload) {
+  const st = await refreshDriveStatus();
+  if (!st || !st.authenticated) {
+    openModal("drive-modal");
+    toast("Connect Google Drive first to upload screenshots", "info");
+    return;
+  }
+
+  try {
+    const job = await api("/api/drive/upload", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ...payload,
+        root_folder: $("drive-folder-input").value.trim() || undefined,
+        skip_duplicates: $("drive-skip-duplicates").checked,
+      }),
+    });
+    startPollingJob(job);
+  } catch (err) {
+    toast(err.message, "error");
+  }
+}
+
+function startPollingJob(job) {
+  state.activeJobId = job.job_id;
+  renderJobBanner(job);
+  if (state.jobTimer) clearInterval(state.jobTimer);
+  state.jobTimer = setInterval(async () => {
+    try {
+      const updated = await api(`/api/drive/jobs/${encodeURIComponent(state.activeJobId)}`);
+      renderJobBanner(updated);
+      if (updated.status === "completed" || updated.status === "failed") {
+        clearInterval(state.jobTimer);
+        state.jobTimer = null;
+        if (updated.status === "completed") {
+          toast(
+            `Google Drive upload complete: ${updated.uploaded} uploaded, ${updated.skipped} skipped`,
+            "success"
+          );
+        } else {
+          toast(`Upload finished with errors (${updated.failed} failed)`, "error");
+        }
+      }
+    } catch {
+      clearInterval(state.jobTimer);
+      state.jobTimer = null;
+    }
+  }, 800);
+}
+
+function renderJobBanner(job) {
+  const banner = $("upload-banner");
+  banner.classList.remove("hidden");
+  $("upload-progress-fill").style.width = `${job.percent}%`;
+  $("upload-banner-counts").textContent = `${job.completed} / ${job.total} (${job.percent}%)`;
+
+  if (job.status === "completed") {
+    $("upload-banner-title").textContent = `Upload complete — ${job.uploaded} uploaded, ${job.skipped} skipped`;
+    $("upload-banner-file").textContent = job.failed ? `${job.failed} failed` : "All files synced to Google Drive";
+  } else if (job.status === "failed") {
+    $("upload-banner-title").textContent = "Upload failed";
+    $("upload-banner-file").textContent = job.errors[0] || "Check Google Drive credentials";
+  } else {
+    $("upload-banner-title").textContent = "Uploading to Google Drive...";
+    $("upload-banner-file").textContent = job.current_file || "Preparing folders...";
+  }
+
+  const link = $("upload-banner-link");
+  if (job.folder_url) {
+    link.href = job.folder_url;
+    link.classList.remove("hidden");
+  } else {
+    link.classList.add("hidden");
+  }
+}
+
+/* ---------- Modals & Settings ---------- */
+
+function openModal(id) {
+  $(id).classList.remove("hidden");
+}
+
+function closeModal(id) {
+  $(id).classList.add("hidden");
+}
+
+async function openSettingsModal() {
+  try {
+    const cfg = await api("/api/settings");
+    $("custom-paths-input").value = (cfg.custom_steam_paths || []).join("\n");
+    $("resolve-online-checkbox").checked = Boolean(cfg.resolve_online_names);
+
+    const rootsEl = $("detected-roots-list");
+    rootsEl.innerHTML = "";
+    const roots = (state.discovery && state.discovery.steam_roots) || [];
+    if (roots.length === 0) {
+      rootsEl.innerHTML = `<div class="info-chip">No Steam directories detected automatically</div>`;
+    } else {
+      roots.forEach((r) => {
+        const div = document.createElement("div");
+        div.className = "info-chip";
+        div.textContent = r;
+        rootsEl.appendChild(div);
+      });
+    }
+
+    const accEl = $("detected-accounts-list");
+    accEl.innerHTML = "";
+    const accounts = (state.discovery && state.discovery.accounts) || [];
+    if (accounts.length === 0) {
+      accEl.innerHTML = `<div class="info-chip">No Steam userdata accounts found</div>`;
+    } else {
+      accounts.forEach((a) => {
+        const div = document.createElement("div");
+        div.className = "info-chip";
+        div.textContent = `${a.persona_name} (ID: ${a.account_id}) — ${a.screenshot_count} screenshots`;
+        accEl.appendChild(div);
+      });
+    }
+
+    openModal("settings-modal");
+  } catch (err) {
+    toast(err.message, "error");
+  }
+}
+
+/* ---------- Event Listeners ---------- */
+
+function bindEvents() {
+  $("btn-refresh").addEventListener("click", () => loadDiscovery(true));
+
+  $("game-search").addEventListener("input", (e) => {
+    state.searchQuery = e.target.value.trim();
+    renderGameList();
+  });
+
+  $("game-sort").addEventListener("change", (e) => {
+    state.sortBy = e.target.value;
+    renderGameList();
+  });
+
+  $("account-filter").addEventListener("change", async (e) => {
+    state.accountFilter = e.target.value;
+    renderGameList();
+    if (state.selectedGameId) await selectGame(state.selectedGameId);
+  });
+
+  // Grid density
+  document.querySelectorAll(".density-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".density-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      const grid = $("gallery-grid");
+      grid.classList.remove("size-sm", "size-md", "size-lg");
+      grid.classList.add(`size-${btn.dataset.size}`);
+    });
+  });
+
+  // Selection toolbar
+  $("btn-select-all").addEventListener("click", () => {
+    state.screenshots.forEach((s) => state.selectedIds.add(s.id));
+    syncSelectionDOM();
+    updateSelectionUI();
+  });
+
+  $("btn-clear-selection").addEventListener("click", () => {
+    state.selectedIds.clear();
+    syncSelectionDOM();
+    updateSelectionUI();
+  });
+
+  $("btn-upload-game").addEventListener("click", () => {
+    if (state.selectedGameId) triggerDriveUpload({ game_id: state.selectedGameId });
+  });
+
+  $("btn-upload-selected").addEventListener("click", () => {
+    const ids = [...state.selectedIds];
+    if (ids.length) triggerDriveUpload({ screenshot_ids: ids });
+  });
+
+  $("btn-delete-selected").addEventListener("click", () => {
+    deleteScreenshots([...state.selectedIds]);
+  });
+
+  $("btn-export-selected").addEventListener("click", () => {
+    if (state.selectedIds.size) openModal("export-modal");
+  });
+
+  $("btn-confirm-export").addEventListener("click", async () => {
+    const dest = $("export-dest-input").value.trim();
+    if (!dest) {
+      toast("Enter a destination folder path", "error");
+      return;
+    }
+    try {
+      const res = await api("/api/screenshots/export", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          screenshot_ids: [...state.selectedIds],
+          destination_dir: dest,
+          organize_by_game: $("export-organize-checkbox").checked,
+        }),
+      });
+      closeModal("export-modal");
+      toast(`Exported ${res.copied} screenshot${res.copied === 1 ? "" : "s"} to ${res.destination}`, "success");
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  });
+
+  $("btn-open-folder").addEventListener("click", () => {
+    if (state.selectedGameId) revealFolder({ game_id: state.selectedGameId });
+  });
+  $("hero-path-btn").addEventListener("click", () => {
+    if (state.selectedGameId) revealFolder({ game_id: state.selectedGameId });
+  });
+
+  // Lightbox
+  $("lightbox-close").addEventListener("click", closeLightbox);
+  $("lightbox-prev").addEventListener("click", () => stepLightbox(-1));
+  $("lightbox-next").addEventListener("click", () => stepLightbox(1));
+  $("lightbox-modal").addEventListener("click", (e) => {
+    if (e.target === $("lightbox-modal")) closeLightbox();
+  });
+  $("lightbox-reveal").addEventListener("click", () => {
+    const shot = state.screenshots[state.lightboxIndex];
+    if (shot) revealFolder({ screenshot_id: shot.id });
+  });
+  $("lightbox-upload").addEventListener("click", () => {
+    const shot = state.screenshots[state.lightboxIndex];
+    if (shot) triggerDriveUpload({ screenshot_ids: [shot.id] });
+  });
+  $("lightbox-delete").addEventListener("click", () => {
+    const shot = state.screenshots[state.lightboxIndex];
+    if (shot) deleteScreenshots([shot.id]);
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (state.lightboxIndex >= 0) {
+      if (e.key === "Escape") closeLightbox();
+      else if (e.key === "ArrowLeft") stepLightbox(-1);
+      else if (e.key === "ArrowRight") stepLightbox(1);
+    } else if (e.key === "Escape") {
+      ["drive-modal", "settings-modal", "export-modal"].forEach(closeModal);
+    }
+  });
+
+  // Modals close buttons
+  document.querySelectorAll(".modal-close").forEach((btn) => {
+    btn.addEventListener("click", () => closeModal(btn.dataset.close));
+  });
+  ["drive-modal", "settings-modal", "export-modal"].forEach((id) => {
+    $(id).addEventListener("click", (e) => {
+      if (e.target === $(id)) closeModal(id);
+    });
+  });
+
+  // Drive modal
+  $("btn-open-drive").addEventListener("click", async () => {
+    await refreshDriveStatus();
+    openModal("drive-modal");
+  });
+
+  $("credentials-file-input").addEventListener("change", async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const form = new FormData();
+    form.append("file", file);
+    try {
+      await api("/api/drive/credentials", { method: "POST", body: form });
+      toast("credentials.json saved", "success");
+      await refreshDriveStatus();
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      e.target.value = "";
+    }
+  });
+
+  $("btn-drive-save-folder").addEventListener("click", async () => {
+    const folder = $("drive-folder-input").value.trim() || "Steam Screenshots";
+    try {
+      await api("/api/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ drive_root_folder: folder }),
+      });
+      toast(`Drive folder set to "${folder}"`, "success");
+      await refreshDriveStatus();
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  });
+
+  $("btn-drive-connect").addEventListener("click", async () => {
+    try {
+      const res = await api("/api/drive/auth", { method: "POST" });
+      toast(res.message || "Browser opened for Google sign-in", "info");
+      await refreshDriveStatus();
+
+      if (state.authPollTimer) clearInterval(state.authPollTimer);
+      state.authPollTimer = setInterval(async () => {
+        const st = await refreshDriveStatus();
+        if (st && (st.authenticated || !st.auth_in_progress)) {
+          clearInterval(state.authPollTimer);
+          state.authPollTimer = null;
+          if (st.authenticated) toast("Google Drive connected!", "success");
+          else if (st.auth_error) toast(st.auth_error, "error");
+        }
+      }, 1500);
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  });
+
+  $("btn-drive-disconnect").addEventListener("click", async () => {
+    try {
+      await api("/api/drive/disconnect", { method: "POST" });
+      toast("Disconnected from Google Drive", "info");
+      await refreshDriveStatus();
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  });
+
+  // Settings modal
+  $("btn-open-settings").addEventListener("click", openSettingsModal);
+  $("btn-empty-settings").addEventListener("click", openSettingsModal);
+  $("btn-save-settings").addEventListener("click", async () => {
+    const lines = $("custom-paths-input")
+      .value.split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    try {
+      await api("/api/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          custom_steam_paths: lines,
+          resolve_online_names: $("resolve-online-checkbox").checked,
+        }),
+      });
+      closeModal("settings-modal");
+      await loadDiscovery(true);
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  });
+}
+
+/* ---------- Boot ---------- */
+
+document.addEventListener("DOMContentLoaded", async () => {
+  bindEvents();
+  await Promise.all([loadDiscovery(false), refreshDriveStatus()]);
+});
