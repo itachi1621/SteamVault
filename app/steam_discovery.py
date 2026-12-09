@@ -6,15 +6,19 @@ import hashlib
 import json
 import os
 import platform
+import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.request
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .config import load_config, load_game_name_cache, save_game_name_cache
+from .config import VIDEO_CACHE_DIR, load_config, load_game_name_cache, save_game_name_cache
 from .vdf_parser import parse_vdf_file
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
@@ -34,6 +38,9 @@ class ScreenshotInfo:
     width: int | None = None
     height: int | None = None
     caption: str = ""
+    media_type: str = "image"  # "image" | "video"
+    duration_seconds: float | None = None
+    clip_video_dir: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -50,6 +57,8 @@ class ScreenshotInfo:
             "width": self.width,
             "height": self.height,
             "caption": self.caption,
+            "media_type": self.media_type,
+            "duration_seconds": self.duration_seconds,
         }
 
 
@@ -65,6 +74,7 @@ class GameInfo:
     screenshot_dirs: list[str]
     local_header_path: str | None = None
     cdn_header_url: str | None = None
+    video_count: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -72,6 +82,8 @@ class GameInfo:
             "name": self.name,
             "is_shortcut": self.is_shortcut,
             "screenshot_count": self.screenshot_count,
+            "video_count": self.video_count,
+            "image_count": max(0, self.screenshot_count - self.video_count),
             "total_size_bytes": self.total_size_bytes,
             "latest_timestamp": self.latest_timestamp,
             "account_ids": self.account_ids,
@@ -96,6 +108,10 @@ class DiscoveryResult:
         return len(self.screenshots_by_id)
 
     @property
+    def total_videos(self) -> int:
+        return sum(1 for s in self.screenshots_by_id.values() if s.media_type == "video")
+
+    @property
     def total_size_bytes(self) -> int:
         return sum(s.size_bytes for s in self.screenshots_by_id.values())
 
@@ -106,6 +122,8 @@ class DiscoveryResult:
             "accounts": self.accounts,
             "total_games": len(self.games),
             "total_screenshots": self.total_screenshots,
+            "total_videos": self.total_videos,
+            "ffmpeg_available": shutil.which("ffmpeg") is not None,
             "total_size_bytes": self.total_size_bytes,
             "games": [g.to_dict() for g in self.games],
         }
@@ -297,6 +315,195 @@ def _parse_account_persona(steam_root: Path, account_id: str) -> str | None:
     return None
 
 
+def _parse_iso_duration(val: str) -> float | None:
+    """Parse ISO-8601 duration like PT3M48.971S or PT1H2M5S into seconds."""
+    m = re.match(r"^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?$", val.strip())
+    if not m:
+        return None
+    hours = float(m.group(1) or 0)
+    minutes = float(m.group(2) or 0)
+    seconds = float(m.group(3) or 0)
+    return hours * 3600 + minutes * 60 + seconds
+
+
+def _parse_mpd_metadata(mpd_path: Path) -> tuple[float | None, int | None, int | None]:
+    """Read duration, width, and height from a Steam Game Recording session.mpd."""
+    try:
+        tree = ET.parse(mpd_path)
+        root = tree.getroot()
+        duration = _parse_iso_duration(root.attrib.get("mediaPresentationDuration", ""))
+        width: int | None = None
+        height: int | None = None
+        for elem in root.iter():
+            tag = elem.tag.split("}")[-1]
+            if tag == "AdaptationSet" and elem.attrib.get("contentType") == "video":
+                w = elem.attrib.get("maxWidth")
+                h = elem.attrib.get("maxHeight")
+                if w and w.isdigit():
+                    width = int(w)
+                if h and h.isdigit():
+                    height = int(h)
+                break
+        return duration, width, height
+    except Exception:
+        return None, None, None
+
+
+def _parse_clip_timestamp(name: str) -> float | None:
+    m = re.search(r"(\d{8})_(\d{6})", name)
+    if not m:
+        return None
+    try:
+        dt = datetime.strptime(f"{m.group(1)}{m.group(2)}", "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    except ValueError:
+        return None
+
+
+def export_steam_clip_to_mp4(clip_video_dir: Path, output_mp4: Path) -> Path:
+    """Losslessly mux a Steam DASH Game Recording clip folder into a standard .mp4 file."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise RuntimeError(
+            "ffmpeg is required to export Steam video clips to MP4. "
+            "Install ffmpeg (e.g. 'sudo apt install ffmpeg' on Linux or 'winget install Gyan.FFmpeg' on Windows)."
+        )
+
+    init_v = clip_video_dir / "init-stream0.m4s"
+    chunks_v = sorted(clip_video_dir.glob("chunk-stream0-*.m4s"))
+    if not init_v.is_file() or not chunks_v:
+        raise FileNotFoundError(f"No Steam video segments found in {clip_video_dir}")
+
+    init_a = clip_video_dir / "init-stream1.m4s"
+    chunks_a = sorted(clip_video_dir.glob("chunk-stream1-*.m4s"))
+    has_audio = init_a.is_file() and bool(chunks_a)
+
+    output_mp4.parent.mkdir(parents=True, exist_ok=True)
+
+    with tempfile.TemporaryDirectory(prefix="steamvault_mux_") as tmpdir:
+        tmp = Path(tmpdir)
+        vid_concat = tmp / "video.m4s"
+        with vid_concat.open("wb") as out_f:
+            out_f.write(init_v.read_bytes())
+            for ch in chunks_v:
+                out_f.write(ch.read_bytes())
+
+        cmd = [ffmpeg, "-y", "-loglevel", "error", "-i", str(vid_concat)]
+        if has_audio:
+            aud_concat = tmp / "audio.m4s"
+            with aud_concat.open("wb") as out_f:
+                out_f.write(init_a.read_bytes())
+                for ch in chunks_a:
+                    out_f.write(ch.read_bytes())
+            cmd.extend(["-i", str(aud_concat)])
+
+        cmd.extend(["-c", "copy", "-movflags", "+faststart", str(output_mp4)])
+        proc = subprocess.run(cmd, capture_output=True, text=True, env=_clean_subprocess_env())
+        if proc.returncode != 0:
+            raise RuntimeError(f"ffmpeg mux failed: {proc.stderr.strip() or 'unknown error'}")
+
+    return output_mp4
+
+
+def ensure_clip_mp4(shot: ScreenshotInfo) -> Path:
+    """Return a cached playable .mp4 for a Steam video clip, muxing on demand."""
+    if shot.media_type != "video" or not shot.clip_video_dir:
+        raise ValueError("Item is not a Steam video clip")
+    VIDEO_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    cached = VIDEO_CACHE_DIR / f"{shot.id}.mp4"
+    if cached.is_file() and cached.stat().st_size > 0:
+        return cached
+    return export_steam_clip_to_mp4(Path(shot.clip_video_dir), cached)
+
+
+def _discover_account_clips(
+    account_dir: Path,
+    account_id: str,
+    screenshots_by_id: dict[str, ScreenshotInfo],
+    raw_game_screenshots: dict[str, list[ScreenshotInfo]],
+    game_accounts: dict[str, set[str]],
+    game_dirs: dict[str, set[str]],
+) -> int:
+    """Scan userdata/<account>/gamerecordings/clips for Steam Game Recording clips."""
+    clips_dir = account_dir / "gamerecordings" / "clips"
+    if not clips_dir.is_dir():
+        return 0
+
+    found_count = 0
+    for clip_dir in sorted(clips_dir.iterdir()):
+        if not clip_dir.is_dir():
+            continue
+        video_root = clip_dir / "video"
+        if not video_root.is_dir():
+            continue
+
+        # Find the stream folder containing session.mpd or init-stream0.m4s
+        stream_dir: Path | None = None
+        for sub in sorted(video_root.iterdir()):
+            if sub.is_dir() and ((sub / "session.mpd").is_file() or (sub / "init-stream0.m4s").is_file()):
+                stream_dir = sub
+                break
+        if not stream_dir:
+            continue
+
+        # Determine game_id from stream folder (fg_<gameid>_...) or clip folder (clip_<gameid>_...)
+        game_id: str | None = None
+        m_sub = re.match(r"^(?:fg|bg)_(\d+)_", stream_dir.name)
+        if m_sub:
+            game_id = m_sub.group(1)
+        else:
+            m_clip = re.match(r"^clip_(\d+)_", clip_dir.name)
+            if m_clip:
+                game_id = m_clip.group(1)
+        if not game_id:
+            continue
+
+        mpd = stream_dir / "session.mpd"
+        duration, width, height = _parse_mpd_metadata(mpd) if mpd.is_file() else (None, None, None)
+
+        thumb = clip_dir / "thumbnail.jpg"
+        thumb_path = str(thumb) if thumb.is_file() else None
+
+        size_bytes = sum(f.stat().st_size for f in stream_dir.glob("*.m4s") if f.is_file())
+        created_ts = _parse_clip_timestamp(clip_dir.name) or _parse_clip_timestamp(stream_dir.name)
+        if created_ts is None:
+            try:
+                created_ts = clip_dir.stat().st_mtime
+            except OSError:
+                created_ts = 0.0
+
+        shot_id = _make_screenshot_id(clip_dir)
+        if shot_id in screenshots_by_id:
+            continue
+
+        ts_match = re.search(r"(\d{8}_\d{6})", clip_dir.name)
+        mp4_name = f"clip_{ts_match.group(1)}.mp4" if ts_match else f"{clip_dir.name}.mp4"
+
+        shot = ScreenshotInfo(
+            id=shot_id,
+            filename=mp4_name,
+            path=str(clip_dir),
+            thumbnail_path=thumb_path,
+            game_id=game_id,
+            game_name="",
+            account_id=account_id,
+            size_bytes=size_bytes,
+            created_at=created_ts,
+            width=width,
+            height=height,
+            media_type="video",
+            duration_seconds=duration,
+            clip_video_dir=str(stream_dir),
+        )
+        screenshots_by_id[shot_id] = shot
+        raw_game_screenshots.setdefault(game_id, []).append(shot)
+        game_accounts.setdefault(game_id, set()).add(account_id)
+        game_dirs.setdefault(game_id, set()).add(str(clips_dir))
+        found_count += 1
+
+    return found_count
+
+
 def _parse_timestamp_from_filename(filename: str) -> float | None:
     """Parse Steam screenshot filename format YYYYMMDDHHMMSS_N.jpg."""
     stem = Path(filename).stem
@@ -345,7 +552,8 @@ def discover_screenshots(
             account_id = account_dir.name
             s760 = account_dir / "760"
             remote_dir = s760 / "remote"
-            if not remote_dir.is_dir():
+            has_clips_dir = (account_dir / "gamerecordings" / "clips").is_dir()
+            if not remote_dir.is_dir() and not has_clips_dir:
                 continue
 
             # Parse screenshots.vdf for shortcut names & screenshot metadata
@@ -369,74 +577,84 @@ def discover_screenshots(
                                 vdf_meta[f"{gid}/{fname}"] = entry
 
             account_shot_count = 0
-            for game_dir in sorted(remote_dir.iterdir()):
-                if not game_dir.is_dir():
-                    continue
-                game_id = game_dir.name
-                shots_dir = game_dir / "screenshots"
-                if not shots_dir.is_dir():
-                    continue
-
-                thumbs_dir = shots_dir / "thumbnails"
-                found_in_dir: list[ScreenshotInfo] = []
-
-                try:
-                    entries = sorted(shots_dir.iterdir())
-                except OSError:
-                    continue
-
-                for img_path in entries:
-                    if not img_path.is_file():
+            if remote_dir.is_dir():
+                for game_dir in sorted(remote_dir.iterdir()):
+                    if not game_dir.is_dir():
                         continue
-                    if img_path.suffix.lower() not in IMAGE_EXTENSIONS:
+                    game_id = game_dir.name
+                    shots_dir = game_dir / "screenshots"
+                    if not shots_dir.is_dir():
                         continue
+
+                    thumbs_dir = shots_dir / "thumbnails"
+                    found_in_dir: list[ScreenshotInfo] = []
 
                     try:
-                        stat = img_path.stat()
+                        entries = sorted(shots_dir.iterdir())
                     except OSError:
                         continue
 
-                    thumb_candidate = thumbs_dir / img_path.name
-                    thumb_path = str(thumb_candidate) if thumb_candidate.is_file() else None
+                    for img_path in entries:
+                        if not img_path.is_file():
+                            continue
+                        if img_path.suffix.lower() not in IMAGE_EXTENSIONS:
+                            continue
 
-                    meta = vdf_meta.get(f"{game_id}/{img_path.name}", {})
-                    width = int(meta["width"]) if str(meta.get("width", "")).isdigit() else None
-                    height = int(meta["height"]) if str(meta.get("height", "")).isdigit() else None
-                    caption = str(meta.get("caption", "")).strip()
+                        try:
+                            stat = img_path.stat()
+                        except OSError:
+                            continue
 
-                    created_ts: float
-                    if str(meta.get("creation", "")).isdigit():
-                        created_ts = float(meta["creation"])
-                    else:
-                        parsed_ts = _parse_timestamp_from_filename(img_path.name)
-                        created_ts = parsed_ts if parsed_ts is not None else stat.st_mtime
+                        thumb_candidate = thumbs_dir / img_path.name
+                        thumb_path = str(thumb_candidate) if thumb_candidate.is_file() else None
 
-                    shot_id = _make_screenshot_id(img_path)
-                    if shot_id in screenshots_by_id:
-                        continue
+                        meta = vdf_meta.get(f"{game_id}/{img_path.name}", {})
+                        width = int(meta["width"]) if str(meta.get("width", "")).isdigit() else None
+                        height = int(meta["height"]) if str(meta.get("height", "")).isdigit() else None
+                        caption = str(meta.get("caption", "")).strip()
 
-                    shot = ScreenshotInfo(
-                        id=shot_id,
-                        filename=img_path.name,
-                        path=str(img_path),
-                        thumbnail_path=thumb_path,
-                        game_id=game_id,
-                        game_name="",  # filled after name resolution
-                        account_id=account_id,
-                        size_bytes=stat.st_size,
-                        created_at=created_ts,
-                        width=width,
-                        height=height,
-                        caption=caption,
-                    )
-                    found_in_dir.append(shot)
-                    screenshots_by_id[shot_id] = shot
+                        created_ts: float
+                        if str(meta.get("creation", "")).isdigit():
+                            created_ts = float(meta["creation"])
+                        else:
+                            parsed_ts = _parse_timestamp_from_filename(img_path.name)
+                            created_ts = parsed_ts if parsed_ts is not None else stat.st_mtime
 
-                if found_in_dir:
-                    account_shot_count += len(found_in_dir)
-                    raw_game_screenshots.setdefault(game_id, []).extend(found_in_dir)
-                    game_accounts.setdefault(game_id, set()).add(account_id)
-                    game_dirs.setdefault(game_id, set()).add(str(shots_dir))
+                        shot_id = _make_screenshot_id(img_path)
+                        if shot_id in screenshots_by_id:
+                            continue
+
+                        shot = ScreenshotInfo(
+                            id=shot_id,
+                            filename=img_path.name,
+                            path=str(img_path),
+                            thumbnail_path=thumb_path,
+                            game_id=game_id,
+                            game_name="",  # filled after name resolution
+                            account_id=account_id,
+                            size_bytes=stat.st_size,
+                            created_at=created_ts,
+                            width=width,
+                            height=height,
+                            caption=caption,
+                        )
+                        found_in_dir.append(shot)
+                        screenshots_by_id[shot_id] = shot
+
+                    if found_in_dir:
+                        account_shot_count += len(found_in_dir)
+                        raw_game_screenshots.setdefault(game_id, []).extend(found_in_dir)
+                        game_accounts.setdefault(game_id, set()).add(account_id)
+                        game_dirs.setdefault(game_id, set()).add(str(shots_dir))
+
+            account_shot_count += _discover_account_clips(
+                account_dir,
+                account_id,
+                screenshots_by_id,
+                raw_game_screenshots,
+                game_accounts,
+                game_dirs,
+            )
 
             accounts_info.append(
                 {
@@ -493,6 +711,7 @@ def discover_screenshots(
                 name=name,
                 is_shortcut=is_shortcut,
                 screenshot_count=len(shots),
+                video_count=sum(1 for s in shots if s.media_type == "video"),
                 total_size_bytes=sum(s.size_bytes for s in shots),
                 latest_timestamp=shots[0].created_at,
                 account_ids=sorted(game_accounts.get(game_id, set())),

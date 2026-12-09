@@ -125,6 +125,18 @@ def main() -> None:
     wait_for_server(args.host, port)
 
     try:
+        if sys.platform != "win32" and sys.platform != "darwin":
+            try:
+                import gi
+
+                gi.require_version("GLib", "2.0")
+                from gi.repository import GLib
+
+                GLib.set_prgname("steamvault")
+                GLib.set_application_name("SteamVault")
+            except Exception:
+                pass
+
         import webview
 
         webview.create_window(

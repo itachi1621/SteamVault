@@ -138,6 +138,11 @@
           <button id="btn-delete-selected" class="btn btn-danger btn-sm">Delete</button>
         </div>
         <div class="toolbar-right">
+          <div class="density-toggle" id="media-filter" role="group" aria-label="Media type">
+            <button class="density-btn active" data-media="all" title="Show screenshots and videos">All</button>
+            <button class="density-btn" data-media="image" title="Screenshots only">Photos</button>
+            <button class="density-btn" data-media="video" title="Steam video clips only">Videos</button>
+          </div>
           <div class="density-toggle" role="group" aria-label="Grid size">
             <button class="density-btn" data-size="sm" title="Compact grid">S</button>
             <button class="density-btn active" data-size="md" title="Balanced grid">M</button>
@@ -188,6 +193,7 @@
       <button class="lightbox-nav prev" id="lightbox-prev" aria-label="Previous">‹</button>
       <div class="lightbox-stage">
         <img id="lightbox-img" alt="Screenshot preview" />
+        <video id="lightbox-video" class="hidden" controls playsinline></video>
       </div>
       <button class="lightbox-nav next" id="lightbox-next" aria-label="Next">›</button>
       <div class="lightbox-footer">

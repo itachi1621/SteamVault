@@ -20,6 +20,8 @@ from .steam_discovery import (
     DiscoveryResult,
     detect_export_presets,
     discover_screenshots,
+    ensure_clip_mp4,
+    export_steam_clip_to_mp4,
     pick_folder_dialog,
     reveal_in_file_manager,
 )
@@ -148,9 +150,31 @@ def api_screenshot_thumb(shot_id: str) -> FileResponse:
 def api_screenshot_image(shot_id: str) -> FileResponse:
     result = get_discovery()
     shot = result.screenshots_by_id.get(shot_id)
-    if not shot or not Path(shot.path).is_file():
+    if not shot:
+        raise HTTPException(status_code=404, detail="Media item not found")
+    if shot.media_type == "video":
+        return api_screenshot_video(shot_id)
+    if not Path(shot.path).is_file():
         raise HTTPException(status_code=404, detail="Screenshot not found")
     return FileResponse(shot.path, headers={"Cache-Control": "public, max-age=3600"})
+
+
+@app.get("/api/screenshots/{shot_id}/video")
+def api_screenshot_video(shot_id: str) -> FileResponse:
+    result = get_discovery()
+    shot = result.screenshots_by_id.get(shot_id)
+    if not shot or shot.media_type != "video":
+        raise HTTPException(status_code=404, detail="Video clip not found")
+    try:
+        mp4_path = ensure_clip_mp4(shot)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    return FileResponse(
+        mp4_path,
+        media_type="video/mp4",
+        filename=shot.filename,
+        headers={"Cache-Control": "public, max-age=3600"},
+    )
 
 
 @app.post("/api/screenshots/reveal")
@@ -196,13 +220,17 @@ def api_delete(req: DeleteRequest) -> dict[str, Any]:
         if not shot:
             continue
         try:
-            img = Path(shot.path)
-            if img.is_file():
-                img.unlink()
-            if shot.thumbnail_path:
-                thumb = Path(shot.thumbnail_path)
-                if thumb.is_file():
-                    thumb.unlink()
+            target_path = Path(shot.path)
+            if shot.media_type == "video":
+                if target_path.is_dir():
+                    shutil.rmtree(target_path)
+            else:
+                if target_path.is_file():
+                    target_path.unlink()
+                if shot.thumbnail_path:
+                    thumb = Path(shot.thumbnail_path)
+                    if thumb.is_file():
+                        thumb.unlink()
             deleted += 1
         except OSError as exc:
             errors.append(f"{shot.filename}: {exc}")
@@ -262,9 +290,6 @@ def api_export(req: ExportRequest) -> dict[str, Any]:
     last_target_dir = dest_root
 
     for shot in shots:
-        src = Path(shot.path)
-        if not src.is_file():
-            continue
         try:
             if req.organize_by_game:
                 safe_game = shot.game_name.replace("/", "-").replace("\\", "-").strip() or shot.game_id
@@ -274,12 +299,25 @@ def api_export(req: ExportRequest) -> dict[str, Any]:
                 target_dir = dest_root
             last_target_dir = target_dir
             dst = target_dir / shot.filename
-            if req.skip_duplicates and dst.is_file() and dst.stat().st_size == src.stat().st_size:
-                skipped += 1
-                continue
-            shutil.copy2(src, dst)
-            copied += 1
-        except OSError as exc:
+
+            if shot.media_type == "video":
+                if not shot.clip_video_dir:
+                    continue
+                if req.skip_duplicates and dst.is_file() and dst.stat().st_size > 0:
+                    skipped += 1
+                    continue
+                export_steam_clip_to_mp4(Path(shot.clip_video_dir), dst)
+                copied += 1
+            else:
+                src = Path(shot.path)
+                if not src.is_file():
+                    continue
+                if req.skip_duplicates and dst.is_file() and dst.stat().st_size == src.stat().st_size:
+                    skipped += 1
+                    continue
+                shutil.copy2(src, dst)
+                copied += 1
+        except Exception as exc:
             errors.append(f"{shot.filename}: {exc}")
 
     unique_games = {s.game_id for s in shots}

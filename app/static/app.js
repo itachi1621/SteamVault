@@ -14,6 +14,7 @@ const state = {
   searchQuery: "",
   sortBy: "recent",
   accountFilter: "",
+  mediaFilter: "all",
   exportPayload: null,
   lastExportDest: null,
 };
@@ -30,6 +31,16 @@ function formatBytes(bytes) {
     idx++;
   }
   return `${val.toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
+}
+
+function formatDuration(secs) {
+  if (secs == null || isNaN(secs)) return "";
+  const total = Math.round(secs);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  return `${m}:${String(s).padStart(2, "0")}`;
 }
 
 function formatDate(ts) {
@@ -254,7 +265,12 @@ async function selectGame(gameId) {
 function renderHero(game) {
   $("hero-title").textContent = game.name;
   $("hero-appid").textContent = game.is_shortcut ? "Non-Steam Shortcut" : `App ID ${game.game_id}`;
-  $("hero-meta").textContent = `${game.screenshot_count} screenshot${game.screenshot_count === 1 ? "" : "s"} · ${formatBytes(game.total_size_bytes)} · Latest ${formatDate(game.latest_timestamp)}`;
+  const imgCount = game.image_count != null ? game.image_count : game.screenshot_count;
+  const vidCount = game.video_count || 0;
+  const parts = [];
+  if (imgCount > 0) parts.push(`${imgCount} screenshot${imgCount === 1 ? "" : "s"}`);
+  if (vidCount > 0) parts.push(`${vidCount} video${vidCount === 1 ? "" : "s"}`);
+  $("hero-meta").textContent = `${parts.join(" · ") || "0 items"} · ${formatBytes(game.total_size_bytes)} · Latest ${formatDate(game.latest_timestamp)}`;
 
   const headerUrl = getGameHeaderUrl(game);
   $("hero-backdrop").style.backgroundImage = headerUrl ? `url("${headerUrl}")` : "none";
@@ -282,28 +298,43 @@ function renderEmptyState(title, desc) {
   $("btn-open-folder").disabled = true;
 }
 
+function getVisibleScreenshots() {
+  if (state.mediaFilter === "all") return state.screenshots;
+  return state.screenshots.filter((s) => (s.media_type || "image") === state.mediaFilter);
+}
+
 function renderGallery() {
   const grid = $("gallery-grid");
   grid.innerHTML = "";
+  const visible = getVisibleScreenshots();
 
-  if (state.screenshots.length === 0) {
-    renderEmptyState("No screenshots in this view", "Try clearing your account filter or rescanning.");
+  if (visible.length === 0) {
+    renderEmptyState(
+      state.mediaFilter === "video" ? "No Steam video clips for this game" : "No media in this view",
+      state.mediaFilter === "video"
+        ? "Switch back to All or Photos, or record clips with Steam Game Recording."
+        : "Try clearing your filter or rescanning."
+    );
     return;
   }
 
   $("empty-state").classList.add("hidden");
 
-  state.screenshots.forEach((shot, index) => {
+  visible.forEach((shot, index) => {
     const card = document.createElement("article");
     card.className = `shot-card${state.selectedIds.has(shot.id) ? " selected" : ""}`;
     card.dataset.id = shot.id;
 
+    const isVideo = shot.media_type === "video";
     const resText = shot.width && shot.height ? `${shot.width}×${shot.height}` : "";
+    const durText = isVideo && shot.duration_seconds ? formatDuration(shot.duration_seconds) : "";
 
     card.innerHTML = `
       <div class="shot-media">
-        <div class="shot-check" title="Select screenshot">✓</div>
+        <div class="shot-check" title="Select item">✓</div>
         <img src="/api/screenshots/${encodeURIComponent(shot.id)}/thumb" alt="${shot.filename}" loading="lazy" />
+        ${isVideo ? `<div class="video-play-overlay"><div class="video-play-circle">▶</div></div>` : ""}
+        ${isVideo ? `<span class="video-badge">VIDEO${durText ? ` · ${durText}` : ""}</span>` : ""}
         ${resText ? `<span class="shot-res">${resText}</span>` : ""}
       </div>
       <div class="shot-footer">
@@ -331,11 +362,12 @@ function renderGallery() {
 }
 
 function toggleSelection(id, index, isShift) {
+  const visible = getVisibleScreenshots();
   if (isShift && state.lastClickedIndex !== null) {
     const start = Math.min(state.lastClickedIndex, index);
     const end = Math.max(state.lastClickedIndex, index);
     for (let i = start; i <= end; i++) {
-      state.selectedIds.add(state.screenshots[i].id);
+      if (visible[i]) state.selectedIds.add(visible[i].id);
     }
   } else {
     if (state.selectedIds.has(id)) {
@@ -366,27 +398,52 @@ function updateSelectionUI() {
 /* ---------- Lightbox ---------- */
 
 function openLightbox(index) {
-  if (index < 0 || index >= state.screenshots.length) return;
+  const visible = getVisibleScreenshots();
+  if (index < 0 || index >= visible.length) return;
   state.lightboxIndex = index;
-  const shot = state.screenshots[index];
-  $("lightbox-img").src = `/api/screenshots/${encodeURIComponent(shot.id)}/image`;
+  const shot = visible[index];
+  const isVideo = shot.media_type === "video";
+  const imgEl = $("lightbox-img");
+  const vidEl = $("lightbox-video");
+
+  if (isVideo) {
+    imgEl.classList.add("hidden");
+    imgEl.src = "";
+    vidEl.classList.remove("hidden");
+    vidEl.src = `/api/screenshots/${encodeURIComponent(shot.id)}/video`;
+    vidEl.play().catch(() => {});
+  } else {
+    vidEl.pause();
+    vidEl.src = "";
+    vidEl.classList.add("hidden");
+    imgEl.classList.remove("hidden");
+    imgEl.src = `/api/screenshots/${encodeURIComponent(shot.id)}/image`;
+  }
+
   $("lightbox-filename").textContent = shot.filename;
   const res = shot.width && shot.height ? `${shot.width}×${shot.height} · ` : "";
-  $("lightbox-details").textContent = `${shot.game_name} · ${res}${formatBytes(shot.size_bytes)} · ${formatDateTime(shot.created_at)}`;
-  $("lightbox-download").href = `/api/screenshots/${encodeURIComponent(shot.id)}/image`;
+  const dur = isVideo && shot.duration_seconds ? `${formatDuration(shot.duration_seconds)} · ` : "";
+  $("lightbox-details").textContent = `${shot.game_name} · ${dur}${res}${formatBytes(shot.size_bytes)} · ${formatDateTime(shot.created_at)}`;
+  $("lightbox-download").href = isVideo
+    ? `/api/screenshots/${encodeURIComponent(shot.id)}/video`
+    : `/api/screenshots/${encodeURIComponent(shot.id)}/image`;
   $("lightbox-download").download = shot.filename;
   $("lightbox-modal").classList.remove("hidden");
 }
 
 function closeLightbox() {
+  const vidEl = $("lightbox-video");
+  vidEl.pause();
+  vidEl.src = "";
   $("lightbox-modal").classList.add("hidden");
   $("lightbox-img").src = "";
   state.lightboxIndex = -1;
 }
 
 function stepLightbox(delta) {
-  if (state.lightboxIndex < 0 || state.screenshots.length === 0) return;
-  const next = (state.lightboxIndex + delta + state.screenshots.length) % state.screenshots.length;
+  const visible = getVisibleScreenshots();
+  if (state.lightboxIndex < 0 || visible.length === 0) return;
+  const next = (state.lightboxIndex + delta + visible.length) % visible.length;
   openLightbox(next);
 }
 
@@ -709,10 +766,20 @@ function bindEvents() {
     if (state.selectedGameId) await selectGame(state.selectedGameId);
   });
 
-  // Grid density
-  document.querySelectorAll(".density-btn").forEach((btn) => {
+  // Media filter (All / Photos / Videos)
+  document.querySelectorAll("#media-filter .density-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
-      document.querySelectorAll(".density-btn").forEach((b) => b.classList.remove("active"));
+      document.querySelectorAll("#media-filter .density-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.mediaFilter = btn.dataset.media;
+      renderGallery();
+    });
+  });
+
+  // Grid density
+  document.querySelectorAll(".density-btn[data-size]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".density-btn[data-size]").forEach((b) => b.classList.remove("active"));
       btn.classList.add("active");
       const grid = $("gallery-grid");
       grid.classList.remove("size-sm", "size-md", "size-lg");
@@ -722,7 +789,7 @@ function bindEvents() {
 
   // Selection toolbar
   $("btn-select-all").addEventListener("click", () => {
-    state.screenshots.forEach((s) => state.selectedIds.add(s.id));
+    getVisibleScreenshots().forEach((s) => state.selectedIds.add(s.id));
     syncSelectionDOM();
     updateSelectionUI();
   });
@@ -833,19 +900,19 @@ function bindEvents() {
     if (e.target === $("lightbox-modal")) closeLightbox();
   });
   $("lightbox-reveal").addEventListener("click", () => {
-    const shot = state.screenshots[state.lightboxIndex];
+    const shot = getVisibleScreenshots()[state.lightboxIndex];
     if (shot) revealFolder({ screenshot_id: shot.id });
   });
   $("lightbox-copy").addEventListener("click", () => {
-    const shot = state.screenshots[state.lightboxIndex];
+    const shot = getVisibleScreenshots()[state.lightboxIndex];
     if (shot) openExportModal({ screenshot_ids: [shot.id] }, `Copy "${shot.filename}" to Folder`);
   });
   $("lightbox-upload").addEventListener("click", () => {
-    const shot = state.screenshots[state.lightboxIndex];
+    const shot = getVisibleScreenshots()[state.lightboxIndex];
     if (shot) triggerDriveUpload({ screenshot_ids: [shot.id] });
   });
   $("lightbox-delete").addEventListener("click", () => {
-    const shot = state.screenshots[state.lightboxIndex];
+    const shot = getVisibleScreenshots()[state.lightboxIndex];
     if (shot) deleteScreenshots([shot.id]);
   });
 

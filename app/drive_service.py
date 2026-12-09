@@ -17,7 +17,7 @@ from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 
 from .config import CREDENTIALS_FILE, PROJECT_ROOT, TOKEN_FILE, ensure_data_dir, load_config
-from .steam_discovery import ScreenshotInfo
+from .steam_discovery import ScreenshotInfo, ensure_clip_mp4
 
 # Least-privilege scope: access only files & folders created by this app.
 SCOPES = ["https://www.googleapis.com/auth/drive.file"]
@@ -244,10 +244,17 @@ class GoogleDriveService:
                             job.skipped += 1
                             continue
 
-                        mime_type, _ = mimetypes.guess_type(shot.path)
+                        if shot.media_type == "video":
+                            upload_path = str(ensure_clip_mp4(shot))
+                            mime_type = "video/mp4"
+                        else:
+                            upload_path = shot.path
+                            mime_type, _ = mimetypes.guess_type(shot.path)
+                            mime_type = mime_type or "image/jpeg"
+
                         media = MediaFileUpload(
-                            shot.path,
-                            mimetype=mime_type or "image/jpeg",
+                            upload_path,
+                            mimetype=mime_type,
                             resumable=True,
                         )
                         metadata = {

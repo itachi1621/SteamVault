@@ -30,6 +30,7 @@ CONFIG_FILE = DATA_DIR / "config.json"
 GAME_CACHE_FILE = DATA_DIR / "game_names_cache.json"
 CREDENTIALS_FILE = DATA_DIR / "credentials.json"
 TOKEN_FILE = DATA_DIR / "token.json"
+VIDEO_CACHE_DIR = DATA_DIR / "video_cache"
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "custom_steam_paths": [],

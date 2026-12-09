@@ -91,3 +91,29 @@ def test_discover_only_games_with_screenshots(tmp_path, monkeypatch):
     assert jpg.width == 1920
     assert jpg.height == 1080
     assert jpg.thumbnail_path is not None
+
+
+def test_discover_steam_video_clips(tmp_path, monkeypatch):
+    mock_steam = _build_mock_steam(tmp_path)
+    clip_dir = mock_steam / "userdata" / "12345678" / "gamerecordings" / "clips" / "clip_downloaded_20260219_051613"
+    stream_dir = clip_dir / "video" / "fg_413150_20260219_044213"
+    stream_dir.mkdir(parents=True)
+    (clip_dir / "thumbnail.jpg").write_bytes(b"\xff\xd8\xff\xe0vthumb")
+    (stream_dir / "init-stream0.m4s").write_bytes(b"init0")
+    (stream_dir / "chunk-stream0-00001.m4s").write_bytes(b"chunk0")
+    (stream_dir / "session.mpd").write_text(
+        '<?xml version="1.0"?><MPD mediaPresentationDuration="PT1M30.5S">'
+        '<Period><AdaptationSet contentType="video" maxWidth="1920" maxHeight="1080"/></Period></MPD>',
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr("app.steam_discovery.find_steam_roots", lambda custom_paths=None: [mock_steam])
+    res = discover_screenshots(resolve_online_names=False)
+    assert res.total_videos == 1
+    stardew_items = res.screenshots_by_game["413150"]
+    vids = [s for s in stardew_items if s.media_type == "video"]
+    assert len(vids) == 1
+    assert vids[0].filename == "clip_20260219_051613.mp4"
+    assert vids[0].duration_seconds == 90.5
+    assert vids[0].width == 1920
+    assert vids[0].height == 1080

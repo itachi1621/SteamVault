@@ -39,13 +39,14 @@ cat > "$APP_DIR/steamvault.desktop" <<EOF
 [Desktop Entry]
 Name=SteamVault
 GenericName=Steam Screenshot Manager
-Comment=Browse, manage, and sync your Steam screenshots
+Comment=Browse, manage, and sync your Steam screenshots and video clips
 Exec=$BIN_DIR/SteamVault
 Icon=$ICON_PATH
 Terminal=false
 Type=Application
 Categories=Game;Utility;Graphics;
 StartupNotify=true
+StartupWMClass=steamvault
 EOF
 
 chmod +x "$APP_DIR/steamvault.desktop"
