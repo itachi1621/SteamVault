@@ -92,6 +92,10 @@ class SaveAsRequest(BaseModel):
     screenshot_id: str
 
 
+class DownloadSelectedRequest(BaseModel):
+    screenshot_ids: list[str]
+
+
 class DriveUploadRequest(BaseModel):
     screenshot_ids: list[str] = []
     game_id: str | None = None
@@ -291,6 +295,55 @@ def api_save_as(req: SaveAsRequest) -> dict[str, Any]:
         raise HTTPException(status_code=500, detail=f"Failed to save file: {exc}") from exc
 
     return {"saved": True, "cancelled": False, "path": str(dest)}
+
+
+@app.post("/api/screenshots/download-selected")
+def api_download_selected(req: DownloadSelectedRequest) -> dict[str, Any]:
+    """Download 1 item via native Save As dialog, or multiple items into a chosen folder (default ~/Downloads)."""
+    if not req.screenshot_ids:
+        raise HTTPException(status_code=400, detail="No items selected")
+
+    result = get_discovery()
+    shots = [result.screenshots_by_id[sid] for sid in req.screenshot_ids if sid in result.screenshots_by_id]
+    if not shots:
+        raise HTTPException(status_code=404, detail="Selected media items not found")
+
+    if len(shots) == 1:
+        res = api_save_as(SaveAsRequest(screenshot_id=shots[0].id))
+        return {
+            "saved": 1 if res.get("saved") else 0,
+            "cancelled": bool(res.get("cancelled")),
+            "path": res.get("path"),
+            "errors": [],
+        }
+
+    downloads = Path.home() / "Downloads"
+    initial = str(downloads) if downloads.is_dir() else str(Path.home())
+    dest_str = pick_folder_dialog(initial)
+    if not dest_str:
+        return {"saved": 0, "cancelled": True, "path": None, "errors": []}
+
+    dest_dir = Path(dest_str).expanduser()
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    saved = 0
+    errors: list[str] = []
+
+    for shot in shots:
+        try:
+            dst = dest_dir / shot.filename
+            if shot.media_type == "video":
+                mp4_src = ensure_clip_mp4(shot)
+                shutil.copy2(mp4_src, dst)
+            else:
+                src = Path(shot.path)
+                if not src.is_file():
+                    continue
+                shutil.copy2(src, dst)
+            saved += 1
+        except Exception as exc:
+            errors.append(f"{shot.filename}: {exc}")
+
+    return {"saved": saved, "cancelled": False, "path": str(dest_dir), "errors": errors}
 
 
 @app.post("/api/screenshots/export")

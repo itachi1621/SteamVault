@@ -66,6 +66,15 @@ def test_api_discovery_gallery_export_and_delete(tmp_path, monkeypatch):
     assert save_res.json()["saved"] is True
     assert save_target.is_file()
 
+    # Download-selected endpoint for multiple items
+    dl_dir = tmp_path / "downloads"
+    all_ids = [s["id"] for s in g["screenshots"]]
+    monkeypatch.setattr("app.server.pick_folder_dialog", lambda initial_dir=None: str(dl_dir))
+    dl_res = client.post("/api/screenshots/download-selected", json={"screenshot_ids": all_ids})
+    assert dl_res.status_code == 200
+    assert dl_res.json()["saved"] == 2
+    assert len(list(dl_dir.iterdir())) == 2
+
     # Delete removes the screenshot and updates discovery count
     del_res = client.post("/api/screenshots/delete", json={"screenshot_ids": [shot_id]})
     assert del_res.status_code == 200

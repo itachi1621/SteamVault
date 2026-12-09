@@ -815,6 +815,37 @@ function bindEvents() {
     deleteScreenshots([...state.selectedIds]);
   });
 
+  $("btn-download-selected").addEventListener("click", async () => {
+    const ids = [...state.selectedIds];
+    if (!ids.length) return;
+    const btn = $("btn-download-selected");
+    const orig = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = ids.length === 1 ? "Saving…" : `Saving ${ids.length}…`;
+    try {
+      const res = await api("/api/screenshots/download-selected", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ screenshot_ids: ids }),
+      });
+      if (!res.cancelled && res.saved > 0) {
+        toast(
+          res.saved === 1
+            ? `Saved to ${res.path}`
+            : `Downloaded ${res.saved} items to ${res.path}`,
+          "success"
+        );
+      } else if (res.errors && res.errors.length) {
+        toast(res.errors[0], "error");
+      }
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = orig;
+    }
+  });
+
   $("btn-export-selected").addEventListener("click", () => {
     const ids = [...state.selectedIds];
     if (ids.length) {
