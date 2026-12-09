@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+import sys
 import threading
 from pathlib import Path
 from typing import Any
@@ -23,7 +24,14 @@ from .steam_discovery import (
     reveal_in_file_manager,
 )
 
-STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+def _resolve_static_dir() -> Path:
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        return Path(sys._MEIPASS) / "app" / "static"  # type: ignore[attr-defined]
+    return Path(__file__).resolve().parent / "static"
+
+
+STATIC_DIR = _resolve_static_dir()
 
 app = FastAPI(title="Steam Screenshot Manager", version=__version__)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")

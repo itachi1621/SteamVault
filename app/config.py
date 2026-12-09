@@ -3,11 +3,29 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
 from pathlib import Path
 from typing import Any
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-DATA_DIR = PROJECT_ROOT / ".data"
+
+
+def _resolve_data_dir() -> Path:
+    """Use OS user config directory when running as a bundled app, or local .data/ in dev."""
+    if getattr(sys, "frozen", False):
+        if sys.platform == "win32":
+            base = Path(os.environ.get("APPDATA") or (Path.home() / "AppData" / "Roaming"))
+            return base / "SteamVault"
+        if sys.platform == "darwin":
+            return Path.home() / "Library" / "Application Support" / "SteamVault"
+        xdg = os.environ.get("XDG_CONFIG_HOME")
+        base = Path(xdg) if xdg else (Path.home() / ".config")
+        return base / "SteamVault"
+    return PROJECT_ROOT / ".data"
+
+
+DATA_DIR = _resolve_data_dir()
 CONFIG_FILE = DATA_DIR / "config.json"
 GAME_CACHE_FILE = DATA_DIR / "game_names_cache.json"
 CREDENTIALS_FILE = DATA_DIR / "credentials.json"

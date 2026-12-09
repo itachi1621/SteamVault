@@ -9,6 +9,7 @@ env/
 *.egg-info/
 dist/
 build/
+*.spec
 
 # App local data, credentials & caches (NEVER commit secrets!)
 .data/

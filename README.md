@@ -1,6 +1,6 @@
 # SteamVault — Steam Screenshot Manager
 
-A stylish, cross-platform (**Linux** & **Windows**) desktop web app for discovering, browsing, organizing, and uploading your Steam screenshots to **Google Drive**.
+A stylish, cross-platform (**Linux** & **Windows**) desktop app for discovering, browsing, organizing, and backing up your Steam screenshots to a local/cloud-synced folder or **Google Drive**.
 
 ## Features
 
@@ -11,48 +11,36 @@ A stylish, cross-platform (**Linux** & **Windows**) desktop web app for discover
 - **Lists Only Games With Screenshots**:
   - Resolves game titles from local `appmanifest_*.acf` files, `screenshots.vdf` (`shortcutnames` for non-Steam shortcuts), and an optional locally cached Steam Store API fallback for uninstalled games.
   - Displays game cover art, screenshot counts, total disk usage, and exact folder locations.
-- **Simple, Effective, Stylish UI**:
-  - Dark glassmorphic Steam-inspired interface with blurred game-art hero headers.
-  - Search, sort (Recent, Most Shots, A–Z, Largest Size), and grid density controls (S / M / L).
-  - Full-screen lightbox with keyboard navigation (`←` / `→` / `Esc`), multi-select (checkbox or `Shift`/`Ctrl`-click), local export, delete, and **Open in File Manager**.
-- **Google Drive Upload**:
-  - Connects via OAuth 2.0 (`drive.file` least-privilege scope).
-  - Uploads selected screenshots or entire games into `Steam Screenshots/<Game Name>/` with duplicate skipping, live progress bar, and direct Drive folder link.
+- **Zero-Setup Copy / Sync to Folder (Local or Cloud-Synced)**:
+  - Auto-detects **Google Drive for Desktop** (`G:\My Drive` on Windows), **GNOME Online Accounts Google Drive** (Linux), **OneDrive / Dropbox / Nextcloud**, and `Pictures/Steam Screenshots`.
+  - Includes a native OS folder picker (**Browse…**), organizes by game subfolder, and skips duplicates for fast incremental backups.
+- **Optional Direct Google Drive API Upload**:
+  - Connects via OAuth 2.0 (`drive.file` least-privilege scope) for direct cloud uploads without installing Drive for Desktop.
+- **Installable Standalone Desktop App**:
+  - Bundles into a single self-contained executable (`SteamVault` on Linux, `SteamVault.exe` on Windows) and launches in a standalone app window (no browser tabs/address bar).
 
-## Quick Start
+## Install as a Desktop App
 
-### Linux
+### Linux (Applications Menu + Dock)
 ```bash
-chmod +x run.sh
-./run.sh
+./install_linux.sh
 ```
+This builds the standalone `SteamVault` binary, installs it to `~/.local/bin/SteamVault`, adds the icon, and creates an Applications menu entry (`~/.local/share/applications/steamvault.desktop`). To uninstall: `./uninstall_linux.sh`.
 
-### Windows
-Double-click `run.bat` or run in PowerShell / Command Prompt:
-```bat
-run.bat
-```
+### Windows (Start Menu + Desktop Shortcut)
+Double-click `install_windows.bat` (or run it in PowerShell/Command Prompt). It builds `SteamVault.exe`, installs it to `%LOCALAPPDATA%\SteamVault`, and creates Start Menu and Desktop shortcuts.
 
-### Manual (Any OS)
+### Build Standalone Binary Only
 ```bash
-python3 -m venv .venv
-# Linux:
-.venv/bin/pip install -r requirements.txt
-.venv/bin/python run.py
-# Windows:
-.venv\Scripts\pip install -r requirements.txt
-.venv\Scripts\python run.py
+.venv/bin/python build.py   # Linux -> dist/SteamVault
+.venv\Scripts\python.exe build.py   # Windows -> dist\SteamVault.exe
 ```
+A GitHub Actions workflow in `.github/workflows/build.yml` also builds both Linux and Windows executables automatically on every push to `main`.
 
-## Google Drive Setup
+## Run Directly from Source
 
-1. Open [Google Cloud Console](https://console.cloud.google.com/) and create (or select) a project.
-2. Enable the **Google Drive API**.
-3. Go to **APIs & Services → Credentials → Create Credentials → OAuth client ID** and choose **Desktop app**.
-4. Download the JSON file (`credentials.json`).
-5. In SteamVault, click **Google Drive** in the bottom-left sidebar, upload `credentials.json`, and click **Connect Google Drive**.
-
-> Credentials and OAuth tokens are stored locally in `.data/` and are excluded from Git via `.gitignore`.
+- **Linux:** `./run.sh`
+- **Windows:** `run.bat`
 
 ## Running Tests
 
