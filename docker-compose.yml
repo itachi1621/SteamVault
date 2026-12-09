@@ -1,0 +1,18 @@
+services:
+  steamvault:
+    build: .
+    container_name: steamvault
+    ports:
+      - "8765:8765"
+    environment:
+      - STEAMVAULT_DATA_DIR=/data
+      - STEAMVAULT_STEAM_PATH=/steam
+      - STEAMVAULT_EXPORT_DIR=/exports
+    volumes:
+      # Mount your host Steam directory (override with STEAM_PATH=/path/to/Steam)
+      - ${STEAM_PATH:-~/.local/share/Steam}:/steam:ro
+      # Persist settings, game name cache, and optional Google Drive token
+      - ./.data:/data
+      # Destination folder for local / cloud-synced copies
+      - ${EXPORT_PATH:-~/Pictures/Steam Screenshots}:/exports
+    restart: unless-stopped

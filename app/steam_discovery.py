@@ -168,13 +168,22 @@ def _get_windows_registry_steam_paths() -> list[Path]:
 
 
 def find_steam_roots(custom_paths: list[str] | None = None) -> list[Path]:
-    """Discover all valid Steam root directories on Linux or Windows."""
+    """Discover all valid Steam root directories on Linux, Windows, or Docker."""
     candidates: list[Path] = []
+
+    env_steam = os.environ.get("STEAMVAULT_STEAM_PATH", "").strip()
+    if env_steam:
+        for raw in env_steam.split(os.pathsep):
+            if raw.strip():
+                candidates.append(Path(raw.strip()).expanduser())
 
     if custom_paths:
         for raw in custom_paths:
             if raw and raw.strip():
                 candidates.append(Path(raw.strip()).expanduser())
+
+    # Standard Docker mount point
+    candidates.append(Path("/steam"))
 
     home = Path.home()
     if sys.platform == "win32":

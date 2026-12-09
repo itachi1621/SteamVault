@@ -71,6 +71,40 @@ run.bat
 
 ---
 
+## Run with Docker
+
+### Docker Compose (Recommended)
+```bash
+# Linux (uses ~/.local/share/Steam by default)
+docker compose up -d --build
+
+# Custom Steam / export paths
+STEAM_PATH="/path/to/Steam" EXPORT_PATH="/path/to/Exports" docker compose up -d --build
+```
+
+### Docker CLI
+```bash
+docker build -t steamvault .
+
+# Linux
+docker run -d --name steamvault -p 8765:8765 \
+  -v "$HOME/.local/share/Steam:/steam:ro" \
+  -v "$HOME/Pictures/Steam Screenshots:/exports" \
+  -v "$(pwd)/.data:/data" \
+  steamvault
+
+# Windows (PowerShell)
+docker run -d --name steamvault -p 8765:8765 `
+  -v "C:\Program Files (x86)\Steam:/steam:ro" `
+  -v "$env:USERPROFILE\Pictures\Steam Screenshots:/exports" `
+  -v "${PWD}\.data:/data" `
+  steamvault
+```
+
+Then open **http://localhost:8765** in your browser. (`ffmpeg` is pre-installed inside the container for Steam video clip playback and MP4 export.)
+
+---
+
 ## Optional: Direct Google Drive API Setup
 
 If you prefer direct Google Drive API uploads instead of syncing to a local/Google Drive Desktop folder:

@@ -12,7 +12,10 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
 def _resolve_data_dir() -> Path:
-    """Use OS user config directory when running as a bundled app, or local .data/ in dev."""
+    """Use STEAMVAULT_DATA_DIR, OS user config dir when frozen, or local .data/ in dev."""
+    env_dir = os.environ.get("STEAMVAULT_DATA_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir).expanduser()
     if getattr(sys, "frozen", False):
         if sys.platform == "win32":
             base = Path(os.environ.get("APPDATA") or (Path.home() / "AppData" / "Roaming"))
@@ -36,7 +39,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "custom_steam_paths": [],
     "drive_root_folder": "Steam Screenshots",
     "resolve_online_names": True,
-    "export_dir": str(Path.home() / "Pictures" / "Steam Screenshots"),
+    "export_dir": os.environ.get("STEAMVAULT_EXPORT_DIR") or str(Path.home() / "Pictures" / "Steam Screenshots"),
     "export_organize_by_game": True,
     "export_skip_duplicates": True,
 }
