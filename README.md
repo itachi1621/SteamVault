@@ -1,49 +1,98 @@
 # SteamVault — Steam Screenshot Manager
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-38bdf8.svg)](LICENSE)
+[![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20Windows-6366f1.svg)](#install-as-a-desktop-app)
+
 A stylish, cross-platform (**Linux** & **Windows**) desktop app for discovering, browsing, organizing, and backing up your Steam screenshots to a local/cloud-synced folder or **Google Drive**.
+
+---
 
 ## Features
 
-- **Automatic Steam Discovery (Linux & Windows)**:
-  - **Linux**: Automatically checks `~/.local/share/Steam`, `~/.steam/steam`, Flatpak, and Snap Steam paths.
-  - **Windows**: Queries the Windows Registry (`HKCU\Software\Valve\Steam`, `HKLM\SOFTWARE\WOW6432Node\Valve\Steam`) and standard `Program Files` / drive paths.
-  - Supports **custom Steam paths** and **multiple Steam accounts**.
-- **Lists Only Games With Screenshots**:
-  - Resolves game titles from local `appmanifest_*.acf` files, `screenshots.vdf` (`shortcutnames` for non-Steam shortcuts), and an optional locally cached Steam Store API fallback for uninstalled games.
-  - Displays game cover art, screenshot counts, total disk usage, and exact folder locations.
-- **Zero-Setup Copy / Sync to Folder (Local or Cloud-Synced)**:
+- **Automatic Steam Discovery (Linux & Windows)**
+  - **Linux:** Automatically scans `~/.local/share/Steam`, `~/.steam/steam`, Flatpak, and Snap Steam directories.
+  - **Windows:** Queries the Windows Registry (`HKCU\Software\Valve\Steam`, `HKLM\SOFTWARE\WOW6432Node\Valve\Steam`) and standard `Program Files` / drive locations.
+  - Supports **custom Steam library paths** and **multiple Steam accounts**.
+- **Lists Only Games With Screenshots**
+  - Resolves game titles from local `appmanifest_*.acf` manifests, `screenshots.vdf` (`shortcutnames` for non-Steam shortcuts), and an optional locally cached Steam Store API fallback for uninstalled games.
+  - Shows game cover art, blurred hero backdrops, screenshot counts, total disk usage, and exact folder locations.
+- **Simple, Effective, Stylish UI**
+  - Dark glassmorphic Steam-inspired interface that launches in a standalone desktop window.
+  - Instant game search, sorting (Recent, Most Screenshots, Name A–Z, Largest Size), and grid density toggle (`S` / `M` / `L`).
+  - Multi-select (`Shift`/`Ctrl`-click or checkboxes), full-screen lightbox (`←` / `→` / `Esc`), delete, and one-click **Open in File Manager**.
+- **Zero-Setup Copy / Sync to Local or Cloud Folder**
   - Auto-detects **Google Drive for Desktop** (`G:\My Drive` on Windows), **GNOME Online Accounts Google Drive** (Linux), **OneDrive / Dropbox / Nextcloud**, and `Pictures/Steam Screenshots`.
-  - Includes a native OS folder picker (**Browse…**), organizes by game subfolder, and skips duplicates for fast incremental backups.
-- **Optional Direct Google Drive API Upload**:
-  - Connects via OAuth 2.0 (`drive.file` least-privilege scope) for direct cloud uploads without installing Drive for Desktop.
-- **Installable Standalone Desktop App**:
-  - Bundles into a single self-contained executable (`SteamVault` on Linux, `SteamVault.exe` on Windows) and launches in a standalone app window (no browser tabs/address bar).
+  - Native OS folder picker (**Browse…**), automatic `<Destination>/<Game Name>/` subfolders, and duplicate skipping for fast incremental syncs.
+- **Optional Direct Google Drive API Upload**
+  - Connect via OAuth 2.0 (`drive.file` least-privilege scope) to upload selected screenshots or entire games directly into `Steam Screenshots/<Game Name>/` with live progress tracking.
+
+---
 
 ## Install as a Desktop App
 
 ### Linux (Applications Menu + Dock)
 ```bash
+chmod +x install_linux.sh
 ./install_linux.sh
 ```
-This builds the standalone `SteamVault` binary, installs it to `~/.local/bin/SteamVault`, adds the icon, and creates an Applications menu entry (`~/.local/share/applications/steamvault.desktop`). To uninstall: `./uninstall_linux.sh`.
+Builds the standalone `SteamVault` binary, installs it to `~/.local/bin/SteamVault`, adds the icon, and registers **SteamVault** in your Applications menu (`~/.local/share/applications/steamvault.desktop`).
+
+To uninstall:
+```bash
+./uninstall_linux.sh
+```
 
 ### Windows (Start Menu + Desktop Shortcut)
-Double-click `install_windows.bat` (or run it in PowerShell/Command Prompt). It builds `SteamVault.exe`, installs it to `%LOCALAPPDATA%\SteamVault`, and creates Start Menu and Desktop shortcuts.
+Double-click `install_windows.bat` (or run it in PowerShell / Command Prompt). It builds `SteamVault.exe`, installs it to `%LOCALAPPDATA%\SteamVault`, and creates **Start Menu** and **Desktop** shortcuts.
 
 ### Build Standalone Binary Only
 ```bash
-.venv/bin/python build.py   # Linux -> dist/SteamVault
-.venv\Scripts\python.exe build.py   # Windows -> dist\SteamVault.exe
+# Linux -> dist/SteamVault
+.venv/bin/python build.py
+
+# Windows -> dist\SteamVault.exe
+.venv\Scripts\python.exe build.py
 ```
-A GitHub Actions workflow in `.github/workflows/build.yml` also builds both Linux and Windows executables automatically on every push to `main`.
+Pushing to `main` on GitHub also triggers `.github/workflows/build.yml` to build both Linux and Windows standalone executables automatically.
 
-## Run Directly from Source
+---
 
-- **Linux:** `./run.sh`
-- **Windows:** `run.bat`
+## Run from Source
+
+### Linux
+```bash
+./run.sh
+```
+
+### Windows
+```bat
+run.bat
+```
+
+---
+
+## Optional: Direct Google Drive API Setup
+
+If you prefer direct Google Drive API uploads instead of syncing to a local/Google Drive Desktop folder:
+
+1. Open [Google Cloud Console](https://console.cloud.google.com/) and create or select a project.
+2. Enable the **Google Drive API**.
+3. Go to **APIs & Services → Credentials → Create Credentials → OAuth client ID** and choose **Desktop app**.
+4. Download the JSON file (`credentials.json`).
+5. In SteamVault, click **Drive API** in the bottom-left sidebar, upload `credentials.json`, and click **Connect Google Drive**.
+
+> Credentials and OAuth tokens are stored locally (`.data/` in dev mode, `~/.config/SteamVault` on Linux, or `%APPDATA%\SteamVault` on Windows) and are excluded from Git via `.gitignore`.
+
+---
 
 ## Running Tests
 
 ```bash
 .venv/bin/pytest -v
 ```
+
+---
+
+## License
+
+This project is licensed under the **MIT License** — Copyright (c) 2026 **itachi1621**. See the [LICENSE](LICENSE) file for details.
