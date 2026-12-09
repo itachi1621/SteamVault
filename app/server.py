@@ -17,7 +17,9 @@ from .config import load_config, save_config
 from .drive_service import drive_service
 from .steam_discovery import (
     DiscoveryResult,
+    detect_export_presets,
     discover_screenshots,
+    pick_folder_dialog,
     reveal_in_file_manager,
 )
 
@@ -48,11 +50,15 @@ class SettingsUpdate(BaseModel):
     custom_steam_paths: list[str] | None = None
     drive_root_folder: str | None = None
     resolve_online_names: bool | None = None
+    export_dir: str | None = None
+    export_organize_by_game: bool | None = None
+    export_skip_duplicates: bool | None = None
 
 
 class RevealRequest(BaseModel):
     screenshot_id: str | None = None
     game_id: str | None = None
+    folder_path: str | None = None
 
 
 class DeleteRequest(BaseModel):
@@ -60,9 +66,15 @@ class DeleteRequest(BaseModel):
 
 
 class ExportRequest(BaseModel):
-    screenshot_ids: list[str]
-    destination_dir: str
+    screenshot_ids: list[str] = []
+    game_id: str | None = None
+    destination_dir: str | None = None
     organize_by_game: bool = True
+    skip_duplicates: bool = True
+
+
+class PickFolderRequest(BaseModel):
+    initial_dir: str | None = None
 
 
 class DriveUploadRequest(BaseModel):
@@ -147,8 +159,10 @@ def api_reveal(req: RevealRequest) -> dict[str, Any]:
         if not game or not game.screenshot_dirs:
             raise HTTPException(status_code=404, detail="Game folder not found")
         target = game.screenshot_dirs[0]
+    elif req.folder_path:
+        target = str(Path(req.folder_path).expanduser())
     else:
-        raise HTTPException(status_code=400, detail="Provide screenshot_id or game_id")
+        raise HTTPException(status_code=400, detail="Provide screenshot_id, game_id, or folder_path")
 
     try:
         reveal_in_file_manager(target)
@@ -190,24 +204,58 @@ def api_delete(req: DeleteRequest) -> dict[str, Any]:
     return {"deleted": deleted, "errors": errors}
 
 
+@app.get("/api/export/presets")
+def api_export_presets() -> dict[str, Any]:
+    cfg = load_config()
+    presets = detect_export_presets()
+    return {
+        "export_dir": cfg.get("export_dir"),
+        "export_organize_by_game": cfg.get("export_organize_by_game", True),
+        "export_skip_duplicates": cfg.get("export_skip_duplicates", True),
+        "presets": presets,
+    }
+
+
+@app.post("/api/system/pick-folder")
+def api_pick_folder(req: PickFolderRequest) -> dict[str, Any]:
+    selected = pick_folder_dialog(req.initial_dir)
+    return {"path": selected}
+
+
 @app.post("/api/screenshots/export")
 def api_export(req: ExportRequest) -> dict[str, Any]:
-    if not req.screenshot_ids:
+    result = get_discovery()
+    shots = []
+    if req.screenshot_ids:
+        for sid in req.screenshot_ids:
+            shot = result.screenshots_by_id.get(sid)
+            if shot:
+                shots.append(shot)
+    elif req.game_id:
+        shots = list(result.screenshots_by_game.get(req.game_id, []))
+
+    if not shots:
         raise HTTPException(status_code=400, detail="No screenshots selected")
 
-    dest_root = Path(req.destination_dir).expanduser()
+    cfg = load_config()
+    raw_dest = (req.destination_dir or cfg.get("export_dir") or "").strip()
+    if not raw_dest:
+        raise HTTPException(status_code=400, detail="No destination folder configured")
+
+    dest_root = Path(raw_dest).expanduser()
     try:
         dest_root.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         raise HTTPException(status_code=400, detail=f"Invalid destination folder: {exc}") from exc
 
-    result = get_discovery()
     copied = 0
+    skipped = 0
     errors: list[str] = []
+    last_target_dir = dest_root
 
-    for sid in req.screenshot_ids:
-        shot = result.screenshots_by_id.get(sid)
-        if not shot or not Path(shot.path).is_file():
+    for shot in shots:
+        src = Path(shot.path)
+        if not src.is_file():
             continue
         try:
             if req.organize_by_game:
@@ -216,12 +264,25 @@ def api_export(req: ExportRequest) -> dict[str, Any]:
                 target_dir.mkdir(parents=True, exist_ok=True)
             else:
                 target_dir = dest_root
-            shutil.copy2(shot.path, target_dir / shot.filename)
+            last_target_dir = target_dir
+            dst = target_dir / shot.filename
+            if req.skip_duplicates and dst.is_file() and dst.stat().st_size == src.stat().st_size:
+                skipped += 1
+                continue
+            shutil.copy2(src, dst)
             copied += 1
         except OSError as exc:
             errors.append(f"{shot.filename}: {exc}")
 
-    return {"copied": copied, "destination": str(dest_root), "errors": errors}
+    unique_games = {s.game_id for s in shots}
+    open_folder = str(last_target_dir) if (req.organize_by_game and len(unique_games) == 1) else str(dest_root)
+    return {
+        "copied": copied,
+        "skipped": skipped,
+        "total": len(shots),
+        "destination": open_folder,
+        "errors": errors,
+    }
 
 
 @app.get("/api/settings")
@@ -232,15 +293,25 @@ def api_get_settings() -> dict[str, Any]:
 @app.post("/api/settings")
 def api_save_settings(payload: SettingsUpdate) -> dict[str, Any]:
     cfg = load_config()
+    needs_rescan = False
     if payload.custom_steam_paths is not None:
         cfg["custom_steam_paths"] = [p.strip() for p in payload.custom_steam_paths if p.strip()]
+        needs_rescan = True
     if payload.drive_root_folder is not None:
         cfg["drive_root_folder"] = payload.drive_root_folder.strip() or "Steam Screenshots"
     if payload.resolve_online_names is not None:
         cfg["resolve_online_names"] = payload.resolve_online_names
+        needs_rescan = True
+    if payload.export_dir is not None and payload.export_dir.strip():
+        cfg["export_dir"] = payload.export_dir.strip()
+    if payload.export_organize_by_game is not None:
+        cfg["export_organize_by_game"] = payload.export_organize_by_game
+    if payload.export_skip_duplicates is not None:
+        cfg["export_skip_duplicates"] = payload.export_skip_duplicates
 
     saved = save_config(cfg)
-    get_discovery(refresh=True)
+    if needs_rescan:
+        get_discovery(refresh=True)
     return saved
 
 

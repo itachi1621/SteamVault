@@ -60,16 +60,21 @@
       </div>
 
       <div class="sidebar-footer">
-        <button id="btn-open-drive" class="footer-btn">
-          <span class="status-dot" id="drive-status-dot"></span>
-          <span id="drive-status-label">Google Drive</span>
+        <button id="btn-open-export-settings" class="footer-btn" title="Configure local or cloud-synced copy folder">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+          </svg>
+          <span>Sync Folder</span>
         </button>
-        <button id="btn-open-settings" class="footer-btn">
+        <button id="btn-open-drive" class="footer-btn" title="Optional Google Drive API upload">
+          <span class="status-dot" id="drive-status-dot"></span>
+          <span id="drive-status-label">Drive API</span>
+        </button>
+        <button id="btn-open-settings" class="footer-btn" title="Steam discovery paths">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <circle cx="12" cy="12" r="3" />
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z" />
           </svg>
-          <span>Paths</span>
         </button>
       </div>
     </aside>
@@ -95,13 +100,20 @@
             </button>
           </div>
           <div class="hero-actions">
-            <button id="btn-upload-game" class="btn btn-primary" disabled>
+            <button id="btn-copy-game" class="btn btn-primary" disabled>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <rect x="9" y="9" width="13" height="13" rx="2" />
+                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+              </svg>
+              <span>Copy Game to Folder</span>
+            </button>
+            <button id="btn-upload-game" class="btn btn-secondary" disabled>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
                 <polyline points="17 8 12 3 7 8" />
                 <line x1="12" y1="3" x2="12" y2="15" />
               </svg>
-              <span>Upload Game to Drive</span>
+              <span>Drive Upload</span>
             </button>
             <button id="btn-open-folder" class="btn btn-secondary" disabled>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -121,8 +133,8 @@
           <span id="selection-count" class="selection-label"></span>
         </div>
         <div class="toolbar-actions hidden" id="selection-actions">
-          <button id="btn-upload-selected" class="btn btn-primary btn-sm">Upload Selected to Drive</button>
-          <button id="btn-export-selected" class="btn btn-secondary btn-sm">Export Copy</button>
+          <button id="btn-export-selected" class="btn btn-primary btn-sm">Copy to Folder</button>
+          <button id="btn-upload-selected" class="btn btn-secondary btn-sm">Upload to Drive</button>
           <button id="btn-delete-selected" class="btn btn-danger btn-sm">Delete</button>
         </div>
         <div class="toolbar-right">
@@ -145,7 +157,10 @@
         </div>
         <div class="upload-banner-bottom">
           <span id="upload-banner-file" class="muted"></span>
-          <a id="upload-banner-link" class="drive-link hidden" target="_blank" rel="noopener noreferrer">Open in Google Drive ↗</a>
+          <div style="display:flex;gap:12px;align-items:center;">
+            <button id="upload-banner-open-local" class="btn btn-ghost btn-sm hidden">Open Destination Folder</button>
+            <a id="upload-banner-link" class="drive-link hidden" target="_blank" rel="noopener noreferrer">Open in Google Drive ↗</a>
+          </div>
         </div>
       </div>
 
@@ -181,7 +196,8 @@
           <span id="lightbox-details"></span>
         </div>
         <div class="lightbox-actions">
-          <button id="lightbox-upload" class="btn btn-primary btn-sm">Upload to Drive</button>
+          <button id="lightbox-copy" class="btn btn-primary btn-sm">Copy to Folder</button>
+          <button id="lightbox-upload" class="btn btn-secondary btn-sm">Drive Upload</button>
           <button id="lightbox-reveal" class="btn btn-secondary btn-sm">Show in Folder</button>
           <a id="lightbox-download" class="btn btn-secondary btn-sm" download>Download</a>
           <button id="lightbox-delete" class="btn btn-danger btn-sm">Delete</button>
@@ -276,26 +292,45 @@
     </div>
   </div>
 
-  <!-- Export Modal -->
+  <!-- Export / Sync Folder Modal -->
   <div class="modal-backdrop hidden" id="export-modal">
-    <div class="modal-card modal-sm">
+    <div class="modal-card">
       <div class="modal-header">
-        <h3>Export Selected Screenshots</h3>
+        <h3 id="export-modal-title">Copy / Sync to Local or Cloud Folder</h3>
         <button class="icon-btn modal-close" data-close="export-modal">×</button>
       </div>
       <div class="modal-body">
+        <p class="muted small">
+          Copy screenshots to any local folder — or point this to your <strong>Google Drive for Desktop</strong>,
+          <strong>GNOME Google Drive</strong>, or <strong>OneDrive</strong> folder for automatic cloud backup with zero API setup.
+        </p>
+
         <div class="form-group">
           <label for="export-dest-input">Destination Folder</label>
-          <input id="export-dest-input" type="text" placeholder="~/Pictures/SteamExports" />
+          <div class="input-with-btn">
+            <input id="export-dest-input" type="text" placeholder="~/Pictures/Steam Screenshots" />
+            <button id="btn-browse-export" class="btn btn-secondary btn-sm" type="button">Browse…</button>
+          </div>
         </div>
+
+        <div class="setup-section">
+          <h4>Quick Destinations</h4>
+          <div id="export-presets-list" class="preset-grid"></div>
+        </div>
+
         <label class="checkbox-row">
           <input type="checkbox" id="export-organize-checkbox" checked />
-          <span>Create subfolders by game name</span>
+          <span>Organize into subfolders by game name</span>
+        </label>
+        <label class="checkbox-row">
+          <input type="checkbox" id="export-skip-duplicates" checked />
+          <span>Skip files already copied (fast incremental sync)</span>
         </label>
       </div>
       <div class="modal-footer">
         <button class="btn btn-ghost modal-close" data-close="export-modal">Cancel</button>
-        <button id="btn-confirm-export" class="btn btn-primary">Export Copy</button>
+        <button id="btn-save-export-default" class="btn btn-secondary">Save as Default</button>
+        <button id="btn-confirm-export" class="btn btn-primary">Copy Now</button>
       </div>
     </div>
   </div>

@@ -14,6 +14,8 @@ const state = {
   searchQuery: "",
   sortBy: "recent",
   accountFilter: "",
+  exportPayload: null,
+  lastExportDest: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -265,6 +267,7 @@ function renderHero(game) {
     pathBtn.classList.add("hidden");
   }
 
+  $("btn-copy-game").disabled = game.screenshot_count === 0;
   $("btn-upload-game").disabled = game.screenshot_count === 0;
   $("btn-open-folder").disabled = !game.screenshot_dirs || game.screenshot_dirs.length === 0;
 }
@@ -274,6 +277,7 @@ function renderEmptyState(title, desc) {
   $("empty-title").textContent = title;
   $("empty-desc").textContent = desc;
   $("empty-state").classList.remove("hidden");
+  $("btn-copy-game").disabled = true;
   $("btn-upload-game").disabled = true;
   $("btn-open-folder").disabled = true;
 }
@@ -455,9 +459,9 @@ async function refreshDriveStatus() {
       $("btn-drive-connect").textContent = "Connect Google Drive";
       $("btn-drive-disconnect").classList.add("hidden");
     } else {
-      $("drive-status-label").textContent = "Google Drive";
+      $("drive-status-label").textContent = "Drive API";
       $("modal-drive-title").textContent = "Not configured";
-      $("modal-drive-desc").textContent = "Upload your Google Cloud OAuth credentials.json to get started.";
+      $("modal-drive-desc").textContent = "Optional: upload Google Cloud OAuth credentials.json for direct API uploads, or use Sync Folder for zero-setup backup.";
       $("btn-drive-connect").textContent = "Connect Google Drive";
       $("btn-drive-disconnect").classList.add("hidden");
     }
@@ -542,11 +546,95 @@ function renderJobBanner(job) {
   }
 
   const link = $("upload-banner-link");
+  $("upload-banner-open-local").classList.add("hidden");
   if (job.folder_url) {
     link.href = job.folder_url;
     link.classList.remove("hidden");
   } else {
     link.classList.add("hidden");
+  }
+}
+
+/* ---------- Local / Cloud Folder Sync ---------- */
+
+async function openExportModal(payload = null, title = "Copy / Sync to Local or Cloud Folder") {
+  state.exportPayload = payload;
+  $("export-modal-title").textContent = title;
+  $("btn-confirm-export").classList.toggle("hidden", !payload);
+
+  try {
+    const data = await api("/api/export/presets");
+    $("export-dest-input").value = data.export_dir || "";
+    $("export-organize-checkbox").checked = Boolean(data.export_organize_by_game);
+    $("export-skip-duplicates").checked = Boolean(data.export_skip_duplicates);
+
+    const list = $("export-presets-list");
+    list.innerHTML = "";
+    (data.presets || []).forEach((p) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `preset-btn${p.kind !== "local" ? " cloud" : ""}`;
+      btn.innerHTML = `<strong></strong><span></span>`;
+      btn.querySelector("strong").textContent = p.label;
+      btn.querySelector("span").textContent = p.path;
+      btn.addEventListener("click", () => {
+        $("export-dest-input").value = p.path;
+      });
+      list.appendChild(btn);
+    });
+  } catch (err) {
+    toast(err.message, "error");
+  }
+
+  openModal("export-modal");
+}
+
+async function runLocalExport(payload) {
+  const dest = $("export-dest-input").value.trim();
+  if (!dest) {
+    toast("Choose a destination folder first", "error");
+    return;
+  }
+  const organize = $("export-organize-checkbox").checked;
+  const skipDups = $("export-skip-duplicates").checked;
+
+  try {
+    // Save as default destination for next time
+    await api("/api/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        export_dir: dest,
+        export_organize_by_game: organize,
+        export_skip_duplicates: skipDups,
+      }),
+    });
+
+    const res = await api("/api/screenshots/export", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ...payload,
+        destination_dir: dest,
+        organize_by_game: organize,
+        skip_duplicates: skipDups,
+      }),
+    });
+    closeModal("export-modal");
+    state.lastExportDest = res.destination;
+
+    const banner = $("upload-banner");
+    banner.classList.remove("hidden");
+    $("upload-progress-fill").style.width = "100%";
+    $("upload-banner-title").textContent = `Copied ${res.copied} screenshot${res.copied === 1 ? "" : "s"}${res.skipped ? ` (${res.skipped} already existed)` : ""}`;
+    $("upload-banner-counts").textContent = `${res.total} / ${res.total}`;
+    $("upload-banner-file").textContent = res.destination;
+    $("upload-banner-link").classList.add("hidden");
+    $("upload-banner-open-local").classList.remove("hidden");
+
+    toast(`Synced to ${res.destination}`, "success");
+  } catch (err) {
+    toast(err.message, "error");
   }
 }
 
@@ -645,6 +733,12 @@ function bindEvents() {
     updateSelectionUI();
   });
 
+  $("btn-copy-game").addEventListener("click", () => {
+    if (state.selectedGameId) {
+      openExportModal({ game_id: state.selectedGameId }, "Copy Game Screenshots to Folder");
+    }
+  });
+
   $("btn-upload-game").addEventListener("click", () => {
     if (state.selectedGameId) triggerDriveUpload({ game_id: state.selectedGameId });
   });
@@ -659,30 +753,69 @@ function bindEvents() {
   });
 
   $("btn-export-selected").addEventListener("click", () => {
-    if (state.selectedIds.size) openModal("export-modal");
+    const ids = [...state.selectedIds];
+    if (ids.length) {
+      openExportModal(
+        { screenshot_ids: ids },
+        `Copy ${ids.length} Selected Screenshot${ids.length === 1 ? "" : "s"}`
+      );
+    }
   });
 
-  $("btn-confirm-export").addEventListener("click", async () => {
+  $("btn-open-export-settings").addEventListener("click", () => {
+    openExportModal(null, "Default Copy / Sync Folder");
+  });
+
+  $("btn-browse-export").addEventListener("click", async () => {
+    const btn = $("btn-browse-export");
+    btn.disabled = true;
+    btn.textContent = "Opening…";
+    try {
+      const res = await api("/api/system/pick-folder", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ initial_dir: $("export-dest-input").value.trim() || null }),
+      });
+      if (res.path) {
+        $("export-dest-input").value = res.path;
+      }
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Browse…";
+    }
+  });
+
+  $("btn-save-export-default").addEventListener("click", async () => {
     const dest = $("export-dest-input").value.trim();
     if (!dest) {
-      toast("Enter a destination folder path", "error");
+      toast("Enter or browse for a folder first", "error");
       return;
     }
     try {
-      const res = await api("/api/screenshots/export", {
+      await api("/api/settings", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          screenshot_ids: [...state.selectedIds],
-          destination_dir: dest,
-          organize_by_game: $("export-organize-checkbox").checked,
+          export_dir: dest,
+          export_organize_by_game: $("export-organize-checkbox").checked,
+          export_skip_duplicates: $("export-skip-duplicates").checked,
         }),
       });
-      closeModal("export-modal");
-      toast(`Exported ${res.copied} screenshot${res.copied === 1 ? "" : "s"} to ${res.destination}`, "success");
+      toast("Default sync folder saved", "success");
+      if (!state.exportPayload) closeModal("export-modal");
     } catch (err) {
       toast(err.message, "error");
     }
+  });
+
+  $("btn-confirm-export").addEventListener("click", () => {
+    if (state.exportPayload) runLocalExport(state.exportPayload);
+  });
+
+  $("upload-banner-open-local").addEventListener("click", () => {
+    if (state.lastExportDest) revealFolder({ folder_path: state.lastExportDest });
   });
 
   $("btn-open-folder").addEventListener("click", () => {
@@ -702,6 +835,10 @@ function bindEvents() {
   $("lightbox-reveal").addEventListener("click", () => {
     const shot = state.screenshots[state.lightboxIndex];
     if (shot) revealFolder({ screenshot_id: shot.id });
+  });
+  $("lightbox-copy").addEventListener("click", () => {
+    const shot = state.screenshots[state.lightboxIndex];
+    if (shot) openExportModal({ screenshot_ids: [shot.id] }, `Copy "${shot.filename}" to Folder`);
   });
   $("lightbox-upload").addEventListener("click", () => {
     const shot = state.screenshots[state.lightboxIndex];

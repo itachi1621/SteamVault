@@ -33,7 +33,7 @@ def test_api_discovery_gallery_export_and_delete(tmp_path, monkeypatch):
     assert client.get(f"/api/screenshots/{shot_id}/thumb").status_code == 200
     assert client.get(f"/api/screenshots/{shot_id}/image").status_code == 200
 
-    # Export works
+    # Export single screenshot works
     export_dir = tmp_path / "exports"
     exp = client.post(
         "/api/screenshots/export",
@@ -41,7 +41,22 @@ def test_api_discovery_gallery_export_and_delete(tmp_path, monkeypatch):
     )
     assert exp.status_code == 200
     assert exp.json()["copied"] == 1
+    assert exp.json()["skipped"] == 0
     assert any((export_dir / "Stardew Valley").iterdir())
+
+    # Export whole game skips already-copied file and copies the remaining one
+    exp_game = client.post(
+        "/api/screenshots/export",
+        json={"game_id": "413150", "destination_dir": str(export_dir), "organize_by_game": True, "skip_duplicates": True},
+    )
+    assert exp_game.status_code == 200
+    assert exp_game.json()["copied"] == 1
+    assert exp_game.json()["skipped"] == 1
+
+    # Presets endpoint returns local/cloud options
+    presets = client.get("/api/export/presets")
+    assert presets.status_code == 200
+    assert len(presets.json()["presets"]) >= 1
 
     # Delete removes the screenshot and updates discovery count
     del_res = client.post("/api/screenshots/delete", json={"screenshot_ids": [shot_id]})

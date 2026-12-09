@@ -17,6 +17,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "custom_steam_paths": [],
     "drive_root_folder": "Steam Screenshots",
     "resolve_online_names": True,
+    "export_dir": str(Path.home() / "Pictures" / "Steam Screenshots"),
+    "export_organize_by_game": True,
+    "export_skip_duplicates": True,
 }
 
 

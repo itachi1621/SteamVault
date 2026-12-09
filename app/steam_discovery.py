@@ -519,9 +519,114 @@ def discover_screenshots(
     )
 
 
+def detect_export_presets() -> list[dict[str, str]]:
+    """Auto-detect local Google Drive / cloud sync folders and standard Pictures folder."""
+    presets: list[dict[str, str]] = []
+    seen: set[str] = set()
+    home = Path.home()
+
+    def _add(label: str, path: Path, kind: str) -> None:
+        key = str(path)
+        if key not in seen:
+            seen.add(key)
+            presets.append({"label": label, "path": key, "kind": kind})
+
+    if sys.platform == "win32":
+        for drive_letter in ("G", "H", "I", "D", "E"):
+            my_drive = Path(f"{drive_letter}:\\My Drive")
+            if my_drive.is_dir():
+                _add(f"Google Drive ({drive_letter}:\\My Drive)", my_drive / "Steam Screenshots", "google_drive")
+        for cand in (home / "Google Drive", home / "My Drive"):
+            if cand.is_dir():
+                _add("Google Drive", cand / "Steam Screenshots", "google_drive")
+        onedrive = Path(os.environ.get("OneDrive", str(home / "OneDrive")))
+        if onedrive.is_dir():
+            _add("OneDrive", onedrive / "Pictures" / "Steam Screenshots", "cloud")
+    else:
+        # GNOME Online Accounts Google Drive mount (Linux)
+        try:
+            uid = os.getuid()
+            gvfs_dir = Path(f"/run/user/{uid}/gvfs")
+            if gvfs_dir.is_dir():
+                for entry in sorted(gvfs_dir.iterdir()):
+                    if entry.name.startswith("google-drive:") and entry.is_dir():
+                        _add("Google Drive (GNOME Online Accounts)", entry / "Steam Screenshots", "google_drive")
+        except Exception:
+            pass
+
+        for name in ("Google Drive", "GoogleDrive", "Insync", "Drive"):
+            cand = home / name
+            if cand.is_dir():
+                _add(f"Google Drive (~/{name})", cand / "Steam Screenshots", "google_drive")
+
+        for name in ("OneDrive", "Dropbox", "Nextcloud"):
+            cand = home / name
+            if cand.is_dir():
+                _add(f"{name} (~/{name})", cand / "Steam Screenshots", "cloud")
+
+    _add("Pictures / Steam Screenshots", home / "Pictures" / "Steam Screenshots", "local")
+    _add("Desktop / Steam Screenshots", home / "Desktop" / "Steam Screenshots", "local")
+    return presets
+
+
+def pick_folder_dialog(initial_dir: str | None = None) -> str | None:
+    """Open a native OS folder selection dialog on Linux or Windows."""
+    start_dir = str(Path(initial_dir).expanduser()) if initial_dir else str(Path.home())
+    if not Path(start_dir).is_dir():
+        start_dir = str(Path.home())
+
+    if sys.platform != "win32" and sys.platform != "darwin":
+        # Prefer zenity or kdialog on Linux for native desktop integration
+        import shutil as _shutil
+
+        if _shutil.which("zenity"):
+            try:
+                proc = subprocess.run(
+                    ["zenity", "--file-selection", "--directory", "--title=Select Screenshot Destination Folder", f"--filename={start_dir}/"],
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                )
+                if proc.returncode == 0 and proc.stdout.strip():
+                    return proc.stdout.strip()
+                return None
+            except Exception:
+                pass
+        if _shutil.which("kdialog"):
+            try:
+                proc = subprocess.run(
+                    ["kdialog", "--getexistingdirectory", start_dir, "--title", "Select Screenshot Destination Folder"],
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                )
+                if proc.returncode == 0 and proc.stdout.strip():
+                    return proc.stdout.strip()
+                return None
+            except Exception:
+                pass
+
+    # Cross-platform fallback via Tkinter (works on Windows, Linux, macOS)
+    try:
+        import tkinter as tk
+        from tkinter import filedialog
+
+        root = tk.Tk()
+        root.withdraw()
+        root.attributes("-topmost", True)
+        selected = filedialog.askdirectory(
+            initialdir=start_dir,
+            title="Select Screenshot Destination Folder",
+        )
+        root.destroy()
+        return selected or None
+    except Exception:
+        return None
+
+
 def reveal_in_file_manager(target_path: str) -> None:
     """Open a file or directory in the OS file manager (Linux or Windows)."""
-    path = Path(target_path)
+    path = Path(target_path).expanduser()
     if not path.exists():
         raise FileNotFoundError(f"Path does not exist: {target_path}")
 
@@ -532,9 +637,15 @@ def reveal_in_file_manager(target_path: str) -> None:
             os.startfile(str(path))  # type: ignore[attr-defined]
     elif sys.platform == "darwin":
         if path.is_file():
-            subprocess.Popen(["open", "-R", str(path)])
+            subprocess.Popen(["open", "-R", str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         else:
-            subprocess.Popen(["open", str(path)])
+            subprocess.Popen(["open", str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     else:
         folder = path.parent if path.is_file() else path
-        subprocess.Popen(["xdg-open", str(folder)])
+        subprocess.Popen(
+            ["xdg-open", str(folder)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
+        )
