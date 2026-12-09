@@ -23,6 +23,7 @@ from .steam_discovery import (
     ensure_clip_mp4,
     export_steam_clip_to_mp4,
     pick_folder_dialog,
+    pick_save_file_dialog,
     reveal_in_file_manager,
 )
 
@@ -85,6 +86,10 @@ class ExportRequest(BaseModel):
 
 class PickFolderRequest(BaseModel):
     initial_dir: str | None = None
+
+
+class SaveAsRequest(BaseModel):
+    screenshot_id: str
 
 
 class DriveUploadRequest(BaseModel):
@@ -256,6 +261,36 @@ def api_export_presets() -> dict[str, Any]:
 def api_pick_folder(req: PickFolderRequest) -> dict[str, Any]:
     selected = pick_folder_dialog(req.initial_dir)
     return {"path": selected}
+
+
+@app.post("/api/screenshots/save-as")
+def api_save_as(req: SaveAsRequest) -> dict[str, Any]:
+    result = get_discovery()
+    shot = result.screenshots_by_id.get(req.screenshot_id)
+    if not shot:
+        raise HTTPException(status_code=404, detail="Media item not found")
+
+    dest_str = pick_save_file_dialog(shot.filename)
+    if not dest_str:
+        return {"saved": False, "cancelled": True}
+
+    dest = Path(dest_str).expanduser()
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if shot.media_type == "video":
+            mp4_src = ensure_clip_mp4(shot)
+            shutil.copy2(mp4_src, dest)
+        else:
+            src = Path(shot.path)
+            if not src.is_file():
+                raise HTTPException(status_code=404, detail="Screenshot file missing on disk")
+            shutil.copy2(src, dest)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to save file: {exc}") from exc
+
+    return {"saved": True, "cancelled": False, "path": str(dest)}
 
 
 @app.post("/api/screenshots/export")

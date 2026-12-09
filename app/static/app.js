@@ -424,10 +424,6 @@ function openLightbox(index) {
   const res = shot.width && shot.height ? `${shot.width}×${shot.height} · ` : "";
   const dur = isVideo && shot.duration_seconds ? `${formatDuration(shot.duration_seconds)} · ` : "";
   $("lightbox-details").textContent = `${shot.game_name} · ${dur}${res}${formatBytes(shot.size_bytes)} · ${formatDateTime(shot.created_at)}`;
-  $("lightbox-download").href = isVideo
-    ? `/api/screenshots/${encodeURIComponent(shot.id)}/video`
-    : `/api/screenshots/${encodeURIComponent(shot.id)}/image`;
-  $("lightbox-download").download = shot.filename;
   $("lightbox-modal").classList.remove("hidden");
 }
 
@@ -910,6 +906,29 @@ function bindEvents() {
   $("lightbox-upload").addEventListener("click", () => {
     const shot = getVisibleScreenshots()[state.lightboxIndex];
     if (shot) triggerDriveUpload({ screenshot_ids: [shot.id] });
+  });
+  $("lightbox-download").addEventListener("click", async () => {
+    const shot = getVisibleScreenshots()[state.lightboxIndex];
+    if (!shot) return;
+    const btn = $("lightbox-download");
+    const orig = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "Saving…";
+    try {
+      const res = await api("/api/screenshots/save-as", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ screenshot_id: shot.id }),
+      });
+      if (res.saved) {
+        toast(`Saved to ${res.path}`, "success");
+      }
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = orig;
+    }
   });
   $("lightbox-delete").addEventListener("click", () => {
     const shot = getVisibleScreenshots()[state.lightboxIndex];

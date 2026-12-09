@@ -58,6 +58,14 @@ def test_api_discovery_gallery_export_and_delete(tmp_path, monkeypatch):
     assert presets.status_code == 200
     assert len(presets.json()["presets"]) >= 1
 
+    # Save-As endpoint writes file to user-selected path
+    save_target = tmp_path / "saved_shot.jpg"
+    monkeypatch.setattr("app.server.pick_save_file_dialog", lambda default_name, initial_dir=None: str(save_target))
+    save_res = client.post("/api/screenshots/save-as", json={"screenshot_id": shot_id})
+    assert save_res.status_code == 200
+    assert save_res.json()["saved"] is True
+    assert save_target.is_file()
+
     # Delete removes the screenshot and updates discovery count
     del_res = client.post("/api/screenshots/delete", json={"screenshot_ids": [shot_id]})
     assert del_res.status_code == 200

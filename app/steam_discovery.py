@@ -858,6 +858,72 @@ def pick_folder_dialog(initial_dir: str | None = None) -> str | None:
         return None
 
 
+def pick_save_file_dialog(default_name: str, initial_dir: str | None = None) -> str | None:
+    """Open a native OS Save File dialog on Linux or Windows."""
+    downloads = Path.home() / "Downloads"
+    start_dir = str(Path(initial_dir).expanduser()) if initial_dir else (str(downloads) if downloads.is_dir() else str(Path.home()))
+    if not Path(start_dir).is_dir():
+        start_dir = str(Path.home())
+    suggested = str(Path(start_dir) / default_name)
+
+    if sys.platform != "win32" and sys.platform != "darwin":
+        clean_env = _clean_subprocess_env()
+        if shutil.which("zenity"):
+            try:
+                proc = subprocess.run(
+                    [
+                        "zenity",
+                        "--file-selection",
+                        "--save",
+                        "--confirm-overwrite",
+                        "--title=Save Steam Media As",
+                        f"--filename={suggested}",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                    env=clean_env,
+                )
+                if proc.returncode == 0 and proc.stdout.strip():
+                    return proc.stdout.strip()
+                return None
+            except Exception:
+                pass
+        if shutil.which("kdialog"):
+            try:
+                proc = subprocess.run(
+                    ["kdialog", "--getsavefilename", suggested],
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                    env=clean_env,
+                )
+                if proc.returncode == 0 and proc.stdout.strip():
+                    return proc.stdout.strip()
+                return None
+            except Exception:
+                pass
+
+    try:
+        import tkinter as tk
+        from tkinter import filedialog
+
+        ext = Path(default_name).suffix or ""
+        root = tk.Tk()
+        root.withdraw()
+        root.attributes("-topmost", True)
+        selected = filedialog.asksaveasfilename(
+            initialdir=start_dir,
+            initialfile=default_name,
+            defaultextension=ext,
+            title="Save Steam Media As",
+        )
+        root.destroy()
+        return selected or None
+    except Exception:
+        return None
+
+
 def reveal_in_file_manager(target_path: str) -> None:
     """Open a file or directory in the OS file manager (Linux or Windows)."""
     path = Path(target_path).expanduser()
