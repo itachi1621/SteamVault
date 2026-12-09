@@ -1,4 +1,4 @@
-/* SteamVault — Steam Screenshot Manager Frontend */
+// client state and UI handlers for SteamVault
 
 const state = {
   discovery: null,
@@ -104,7 +104,7 @@ function getGameHeaderUrl(game) {
   return game.cdn_header_url || null;
 }
 
-/* ---------- Discovery & Sidebar ---------- */
+// discovery and game sidebar
 
 async function loadDiscovery(refresh = false) {
   const btn = $("btn-refresh");
@@ -239,7 +239,7 @@ function renderGameList() {
   }
 }
 
-/* ---------- Game View & Gallery ---------- */
+// gallery grid and multi-select
 
 async function selectGame(gameId) {
   state.selectedGameId = gameId;
@@ -363,6 +363,7 @@ function renderGallery() {
 
 function toggleSelection(id, index, isShift) {
   const visible = getVisibleScreenshots();
+  // shift-click selects the contiguous range from the last clicked card
   if (isShift && state.lastClickedIndex !== null) {
     const start = Math.min(state.lastClickedIndex, index);
     const end = Math.max(state.lastClickedIndex, index);
@@ -395,7 +396,7 @@ function updateSelectionUI() {
   $("selection-count").textContent = hasSel ? `${count} selected` : "";
 }
 
-/* ---------- Lightbox ---------- */
+// lightbox viewer (images + HTML5 video player)
 
 function openLightbox(index) {
   const visible = getVisibleScreenshots();
@@ -429,6 +430,7 @@ function openLightbox(index) {
 
 function closeLightbox() {
   const vidEl = $("lightbox-video");
+  // clear src so audio stops and the browser drops the buffered video stream
   vidEl.pause();
   vidEl.src = "";
   $("lightbox-modal").classList.add("hidden");
@@ -443,7 +445,7 @@ function stepLightbox(delta) {
   openLightbox(next);
 }
 
-/* ---------- File Operations ---------- */
+// local file operations
 
 async function revealFolder(payload) {
   try {
@@ -478,7 +480,7 @@ async function deleteScreenshots(ids) {
   }
 }
 
-/* ---------- Google Drive ---------- */
+// optional Google Drive API upload flow
 
 async function refreshDriveStatus() {
   try {
@@ -608,7 +610,7 @@ function renderJobBanner(job) {
   }
 }
 
-/* ---------- Local / Cloud Folder Sync ---------- */
+// local / cloud-synced folder copy
 
 async function openExportModal(payload = null, title = "Copy / Sync to Local or Cloud Folder") {
   state.exportPayload = payload;
@@ -691,7 +693,7 @@ async function runLocalExport(payload) {
   }
 }
 
-/* ---------- Modals & Settings ---------- */
+// modals and settings
 
 function openModal(id) {
   $(id).classList.remove("hidden");
@@ -741,7 +743,7 @@ async function openSettingsModal() {
   }
 }
 
-/* ---------- Event Listeners ---------- */
+// wire up DOM events
 
 function bindEvents() {
   $("btn-refresh").addEventListener("click", () => loadDiscovery(true));
@@ -1079,7 +1081,7 @@ function bindEvents() {
   });
 }
 
-/* ---------- Boot ---------- */
+// initial load
 
 document.addEventListener("DOMContentLoaded", async () => {
   bindEvents();

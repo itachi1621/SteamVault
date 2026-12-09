@@ -20,7 +20,7 @@ from app.server import app as fastapi_app
 
 
 def _clean_subprocess_env() -> dict[str, str]:
-    """Restore original LD_LIBRARY_PATH when running inside a PyInstaller bundle on Linux."""
+    # PyInstaller overrides LD_LIBRARY_PATH on Linux, which breaks system binaries like xdg-open
     env = os.environ.copy()
     if getattr(sys, "frozen", False) and sys.platform != "win32":
         orig = env.get("LD_LIBRARY_PATH_ORIG")
@@ -44,6 +44,7 @@ def _resolve_icon_path() -> str | None:
 
 
 def find_open_port(host: str, preferred: int) -> int:
+    # bump port if 8765 is already taken so multiple instances don't collide
     for port in range(preferred, preferred + 50):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -102,7 +103,6 @@ def main() -> None:
     port = find_open_port(args.host, args.port)
     url = f"http://{args.host}:{port}"
 
-    # Headless / server-only mode (useful for testing or browser-only usage)
     if args.no_browser or args.browser:
         if args.browser:
             threading.Thread(
@@ -114,9 +114,7 @@ def main() -> None:
         uvicorn.run(fastapi_app, host=args.host, port=port, log_level="warning")
         return
 
-    # Native desktop application mode:
-    # Run the internal UI backend on a private localhost port in a background thread,
-    # and shut everything down automatically the instant the window closes.
+    # run uvicorn on a background thread and tie its lifetime to the webview window
     config = uvicorn.Config(fastapi_app, host=args.host, port=port, log_level="error")
     server = uvicorn.Server(config)
     server_thread = threading.Thread(target=server.run, daemon=True)
@@ -132,6 +130,7 @@ def main() -> None:
                 gi.require_version("GLib", "2.0")
                 from gi.repository import GLib
 
+                # GNOME Wayland matches the dock icon to steamvault.desktop via prgname
                 GLib.set_prgname("steamvault")
                 GLib.set_application_name("SteamVault")
             except Exception:

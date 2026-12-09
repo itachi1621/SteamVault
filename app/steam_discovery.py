@@ -130,11 +130,12 @@ class DiscoveryResult:
 
 
 def _make_screenshot_id(path: Path) -> str:
+    # deterministic hash of the resolved path so we never pass raw filesystem paths in URLs
     return hashlib.sha256(str(path.resolve()).encode("utf-8")).hexdigest()[:20]
 
 
 def _is_shortcut_id(game_id: str) -> bool:
-    """Steam non-Steam shortcuts use 64-bit IDs (> 2^32)."""
+    # non-Steam shortcuts get 64-bit IDs above 2^32
     try:
         return int(game_id) > 0xFFFFFFFF
     except ValueError:
@@ -219,10 +220,10 @@ def find_steam_roots(custom_paths: list[str] | None = None) -> list[Path]:
         try:
             if not cand.exists() or not cand.is_dir():
                 continue
+            # resolve symlinks (e.g. ~/.steam/steam -> ~/.local/share/Steam) so we don't scan twice
             resolved = cand.resolve()
             if resolved in seen:
                 continue
-            # A valid Steam root has userdata/ or steamapps/
             if (resolved / "userdata").is_dir() or (resolved / "steamapps").is_dir():
                 seen.add(resolved)
                 valid_roots.append(resolved)
@@ -370,7 +371,8 @@ def _parse_clip_timestamp(name: str) -> float | None:
 
 
 def export_steam_clip_to_mp4(clip_video_dir: Path, output_mp4: Path) -> Path:
-    """Losslessly mux a Steam DASH Game Recording clip folder into a standard .mp4 file."""
+    # Steam stores clips as DASH init + chunk .m4s segments; concat them manually before
+    # feeding ffmpeg so we don't rely on ffmpeg being built with libxml2 DASH support
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         raise RuntimeError(
@@ -455,7 +457,7 @@ def _discover_account_clips(
         if not stream_dir:
             continue
 
-        # Determine game_id from stream folder (fg_<gameid>_...) or clip folder (clip_<gameid>_...)
+        # stream folder (fg_<appid>_...) has the real app ID even for clip_downloaded_* folders
         game_id: str | None = None
         m_sub = re.match(r"^(?:fg|bg)_(\d+)_", stream_dir.name)
         if m_sub:
@@ -674,7 +676,7 @@ def discover_screenshots(
                 }
             )
 
-    # Resolve game names and assemble GameInfo list (only games with >= 1 screenshot)
+    # only keep games that actually have at least one screenshot or video clip
     games: list[GameInfo] = []
     game_headers: dict[str, str] = {}
 

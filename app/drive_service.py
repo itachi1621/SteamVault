@@ -19,7 +19,7 @@ from googleapiclient.http import MediaFileUpload
 from .config import CREDENTIALS_FILE, PROJECT_ROOT, TOKEN_FILE, ensure_data_dir, load_config
 from .steam_discovery import ScreenshotInfo, ensure_clip_mp4
 
-# Least-privilege scope: access only files & folders created by this app.
+# drive.file only grants access to files/folders this app creates
 SCOPES = ["https://www.googleapis.com/auth/drive.file"]
 
 
@@ -63,6 +63,7 @@ class GoogleDriveService:
         self._jobs: dict[str, UploadJob] = {}
 
     def _resolve_credentials_file(self) -> Path | None:
+        # check app data dir first, then fall back to project root for manual drops
         if CREDENTIALS_FILE.is_file():
             return CREDENTIALS_FILE
         root_creds = PROJECT_ROOT / "credentials.json"
@@ -130,6 +131,7 @@ class GoogleDriveService:
         def _worker() -> None:
             try:
                 flow = InstalledAppFlow.from_client_secrets_file(str(creds_path), SCOPES)
+                # port=0 lets the OS pick a free loopback port for the OAuth callback
                 creds = flow.run_local_server(
                     port=0,
                     open_browser=True,
@@ -221,6 +223,7 @@ class GoogleDriveService:
         def _upload_worker() -> None:
             job.status = "running"
             try:
+                # cache_discovery=False avoids noisy oauth2client file_cache warnings
                 service = build("drive", "v3", credentials=creds, cache_discovery=False)
                 root_id, root_url = self._find_or_create_folder(service, target_root)
                 job.folder_url = root_url
@@ -231,12 +234,14 @@ class GoogleDriveService:
                 for shot in screenshots:
                     job.current_file = f"{shot.game_name} / {shot.filename}"
                     try:
+                        # strip path separators from game names before creating Drive subfolders
                         game_folder_name = shot.game_name.replace("/", "-").replace("\\", "-").strip() or shot.game_id
                         if game_folder_name not in game_folder_cache:
                             game_folder_cache[game_folder_name] = self._find_or_create_folder(
                                 service, game_folder_name, parent_id=root_id
                             )
                         folder_id, folder_url = game_folder_cache[game_folder_name]
+                        # if everything is from one game, link straight to that game's folder
                         if len(unique_games) == 1:
                             job.folder_url = folder_url
 

@@ -15,7 +15,7 @@ def _tokenize_vdf(text: str) -> list[str]:
         if ch in " \t\r\n":
             i += 1
             continue
-        # Line comments
+        # skip // line comments
         if ch == "/" and i + 1 < n and text[i + 1] == "/":
             i = text.find("\n", i + 2)
             if i == -1:
@@ -26,6 +26,7 @@ def _tokenize_vdf(text: str) -> list[str]:
             i += 1
             continue
         if ch == '"':
+            # quoted string with basic escape handling
             i += 1
             buf: list[str] = []
             while i < n:
@@ -51,7 +52,7 @@ def _tokenize_vdf(text: str) -> list[str]:
                 i += 1
             tokens.append("".join(buf))
             continue
-        # Unquoted token
+        # rare, but some older VDF files have unquoted tokens
         start = i
         while i < n and text[i] not in ' \t\r\n{}"':
             i += 1
@@ -83,7 +84,7 @@ def parse_vdf(text: str) -> dict[str, Any]:
             else:
                 val = tokens[pos]
                 pos += 1
-            # Merge duplicate keys if both are dicts, otherwise overwrite
+            # Steam occasionally repeats a block key in the same file, so merge dicts instead of clobbering
             if key in obj and isinstance(obj[key], dict) and isinstance(val, dict):
                 obj[key].update(val)
             else:

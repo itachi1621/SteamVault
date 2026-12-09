@@ -12,7 +12,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
 def _resolve_data_dir() -> Path:
-    """Use STEAMVAULT_DATA_DIR, OS user config dir when frozen, or local .data/ in dev."""
+    # env var takes precedence (used by Docker); frozen builds go to OS config dir
     env_dir = os.environ.get("STEAMVAULT_DATA_DIR", "").strip()
     if env_dir:
         return Path(env_dir).expanduser()
@@ -56,6 +56,7 @@ def load_config() -> dict[str, Any]:
         return dict(DEFAULT_CONFIG)
     try:
         data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        # merge with defaults so newly added keys still exist for older config files
         merged = dict(DEFAULT_CONFIG)
         if isinstance(data, dict):
             merged.update(data)

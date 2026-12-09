@@ -29,6 +29,7 @@ from .steam_discovery import (
 
 
 def _resolve_static_dir() -> Path:
+    # PyInstaller unpacks bundled data files into sys._MEIPASS at runtime
     if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
         return Path(sys._MEIPASS) / "app" / "static"  # type: ignore[attr-defined]
     return Path(__file__).resolve().parent / "static"
@@ -149,6 +150,7 @@ def api_screenshot_thumb(shot_id: str) -> FileResponse:
     shot = result.screenshots_by_id.get(shot_id)
     if not shot:
         raise HTTPException(status_code=404, detail="Screenshot not found")
+    # fallback to the full image if Steam didn't generate a thumbnail for this file
     path = shot.thumbnail_path if (shot.thumbnail_path and Path(shot.thumbnail_path).is_file()) else shot.path
     if not Path(path).is_file():
         raise HTTPException(status_code=404, detail="Screenshot file missing on disk")
@@ -269,6 +271,7 @@ def api_pick_folder(req: PickFolderRequest) -> dict[str, Any]:
 
 @app.post("/api/screenshots/save-as")
 def api_save_as(req: SaveAsRequest) -> dict[str, Any]:
+    # pywebview/WebKit2GTK ignores <a download>, so we trigger a native OS Save dialog instead
     result = get_discovery()
     shot = result.screenshots_by_id.get(req.screenshot_id)
     if not shot:
@@ -408,6 +411,7 @@ def api_export(req: ExportRequest) -> dict[str, Any]:
         except Exception as exc:
             errors.append(f"{shot.filename}: {exc}")
 
+    # single-game export opens that game's subfolder directly; multi-game opens the root
     unique_games = {s.game_id for s in shots}
     open_folder = str(last_target_dir) if (req.organize_by_game and len(unique_games) == 1) else str(dest_root)
     return {
