@@ -1,20 +1,28 @@
-name: Build Desktop Apps (Linux & Windows)
+name: Build & Release Desktop Apps (Linux & Windows)
 
 on:
   push:
     branches: [main]
+    tags:
+      - "v*"
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
     strategy:
+      fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
             artifact_name: SteamVault-Linux
+            zip_name: SteamVault-Linux.zip
             binary: dist/SteamVault
           - os: windows-latest
             artifact_name: SteamVault-Windows
+            zip_name: SteamVault-Windows.zip
             binary: dist/SteamVault.exe
 
     runs-on: ${{ matrix.os }}
@@ -29,18 +37,60 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt pyinstaller
+          pip install -r requirements.txt pyinstaller pytest httpx
 
       - name: Run tests
-        run: |
-          pip install pytest httpx
-          pytest -v
+        run: pytest -v
 
       - name: Build standalone executable
         run: python build.py
 
-      - name: Upload desktop binary
+      - name: Package Linux archive
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p release_pkg
+          cp dist/SteamVault README.md LICENSE release_pkg/
+          cp -r assets release_pkg/
+          (cd release_pkg && zip -r "../${{ matrix.zip_name }}" .)
+
+      - name: Package Windows archive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release_pkg | Out-Null
+          Copy-Item dist/SteamVault.exe, README.md, LICENSE -Destination release_pkg/
+          Copy-Item -Recurse assets -Destination release_pkg/
+          Compress-Archive -Path release_pkg/* -DestinationPath "${{ matrix.zip_name }}" -Force
+
+      - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact_name }}
-          path: ${{ matrix.binary }}
+          path: ${{ matrix.zip_name }}
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download Linux & Windows archives
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          name: "SteamVault ${{ github.ref_name }}"
+          body: |
+            ### Downloads
+            - **Linux:** `SteamVault-Linux.zip` (standalone executable + icon)
+            - **Windows:** `SteamVault-Windows.zip` (`SteamVault.exe` standalone desktop app)
+            - **Source code:** Attached automatically below as `.zip` and `.tar.gz`
+
+            See `README.md` for desktop installation (`install_linux.sh` / `install_windows.bat`) and Docker instructions.
+          files: |
+            release-assets/*.zip
