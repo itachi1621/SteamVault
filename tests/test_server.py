@@ -1,0 +1,62 @@
+"""API integration tests for the FastAPI server."""
+
+from fastapi.testclient import TestClient
+
+from app import server
+from tests.test_steam_discovery import _build_mock_steam
+
+
+def test_api_discovery_gallery_export_and_delete(tmp_path, monkeypatch):
+    mock_steam = _build_mock_steam(tmp_path)
+    monkeypatch.setattr("app.steam_discovery.find_steam_roots", lambda custom_paths=None: [mock_steam])
+    server.reset_discovery_cache()
+
+    client = TestClient(server.app)
+
+    # Index page loads
+    r = client.get("/")
+    assert r.status_code == 200
+    assert "SteamVault" in r.text
+
+    # Discovery returns only the 2 games with screenshots
+    disc = client.get("/api/discovery?refresh=true").json()
+    assert disc["total_games"] == 2
+    assert disc["total_screenshots"] == 3
+
+    # Fetch screenshots for Stardew Valley
+    g = client.get("/api/games/413150/screenshots").json()
+    assert g["game"]["name"] == "Stardew Valley"
+    assert len(g["screenshots"]) == 2
+    shot_id = g["screenshots"][0]["id"]
+
+    # Thumbnail & full image endpoints work
+    assert client.get(f"/api/screenshots/{shot_id}/thumb").status_code == 200
+    assert client.get(f"/api/screenshots/{shot_id}/image").status_code == 200
+
+    # Export works
+    export_dir = tmp_path / "exports"
+    exp = client.post(
+        "/api/screenshots/export",
+        json={"screenshot_ids": [shot_id], "destination_dir": str(export_dir), "organize_by_game": True},
+    )
+    assert exp.status_code == 200
+    assert exp.json()["copied"] == 1
+    assert any((export_dir / "Stardew Valley").iterdir())
+
+    # Delete removes the screenshot and updates discovery count
+    del_res = client.post("/api/screenshots/delete", json={"screenshot_ids": [shot_id]})
+    assert del_res.status_code == 200
+    assert del_res.json()["deleted"] == 1
+
+    disc_after = client.get("/api/discovery").json()
+    assert disc_after["total_screenshots"] == 2
+
+
+def test_drive_credentials_validation():
+    client = TestClient(server.app)
+    r = client.post(
+        "/api/drive/credentials",
+        files={"file": ("bad.json", b'{"not": "oauth"}', "application/json")},
+    )
+    assert r.status_code == 400
+    assert "installed" in r.json()["detail"]
