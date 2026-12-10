@@ -45,6 +45,32 @@ To uninstall:
 ### Windows (Start Menu + Desktop Shortcut)
 Double-click `install_windows.bat` (or run it in PowerShell / Command Prompt). It builds `SteamVault.exe`, installs it to `%LOCALAPPDATA%\SteamVault`, and creates **Start Menu** and **Desktop** shortcuts.
 
+---
+
+## Standalone Background Service (Steam Deck / Headless Agent)
+
+Want to leave SteamVault running quietly on your **Steam Deck** (including in Gaming Mode) or another PC so you can browse and download screenshots/videos from your main PC over Wi-Fi?
+
+### Steam Deck / Linux (No `sudo` needed)
+```bash
+chmod +x install_service_linux.sh uninstall_service_linux.sh
+
+# 1-click Quick Connect (read-only on your local network)
+./install_service_linux.sh --name "Steam Deck"
+
+# Or require a PIN for extra hardening
+./install_service_linux.sh --name "Steam Deck" --pin 482910
+```
+This installs a lightweight `systemd --user` service (`steamvault-share.service`) with no GUI dependencies and starts it automatically on boot. To remove it:
+```bash
+./uninstall_service_linux.sh
+```
+
+### Windows (Headless Background Service)
+Run `install_service_windows.bat` (optionally pass a custom port, default `8766`). It registers a hidden background startup task so the machine stays reachable on your LAN automatically.
+
+Then open **SteamVault** on your main PC, click the **Network** icon in the top-left sidebar, and click **Quick Connect**.
+
 ### Build Standalone Binary Only
 ```bash
 # Linux -> dist/SteamVault

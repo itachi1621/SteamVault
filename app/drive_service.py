@@ -10,11 +10,21 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from google.auth.transport.requests import Request
-from google.oauth2.credentials import Credentials
-from google_auth_oauthlib.flow import InstalledAppFlow
-from googleapiclient.discovery import build
-from googleapiclient.http import MediaFileUpload
+try:
+    from google.auth.transport.requests import Request
+    from google.oauth2.credentials import Credentials
+    from google_auth_oauthlib.flow import InstalledAppFlow
+    from googleapiclient.discovery import build
+    from googleapiclient.http import MediaFileUpload
+
+    GOOGLE_DRIVE_AVAILABLE = True
+except ImportError:
+    Request = None  # type: ignore[assignment]
+    Credentials = None  # type: ignore[assignment]
+    InstalledAppFlow = None  # type: ignore[assignment]
+    build = None  # type: ignore[assignment]
+    MediaFileUpload = None  # type: ignore[assignment]
+    GOOGLE_DRIVE_AVAILABLE = False
 
 from .config import CREDENTIALS_FILE, PROJECT_ROOT, TOKEN_FILE, ensure_data_dir, load_config
 from .steam_discovery import ScreenshotInfo, ensure_clip_mp4
@@ -87,8 +97,8 @@ class GoogleDriveService:
         ensure_data_dir()
         CREDENTIALS_FILE.write_text(json.dumps(parsed, indent=2), encoding="utf-8")
 
-    def _load_credentials(self) -> Credentials | None:
-        if not TOKEN_FILE.is_file():
+    def _load_credentials(self) -> Any:
+        if not GOOGLE_DRIVE_AVAILABLE or not TOKEN_FILE.is_file():
             return None
         try:
             creds = Credentials.from_authorized_user_file(str(TOKEN_FILE), SCOPES)
@@ -116,6 +126,10 @@ class GoogleDriveService:
 
     def start_auth_flow(self) -> dict[str, Any]:
         """Launch OAuth2 browser consent flow in a background thread."""
+        if not GOOGLE_DRIVE_AVAILABLE:
+            raise FileNotFoundError(
+                "Google Drive libraries are not installed in agent-only mode. Install requirements.txt for Drive uploads."
+            )
         creds_path = self._resolve_credentials_file()
         if not creds_path:
             raise FileNotFoundError(
