@@ -134,6 +134,7 @@ def scan_lan_peers(timeout: float = 1.6) -> list[dict[str, Any]]:
                     "port": port,
                     "url": url,
                     "platform": str(info.get("platform") or ""),
+                    "require_pin": bool(info.get("require_pin", False)),
                 }
             except Exception:
                 continue
@@ -291,6 +292,7 @@ class RemoteSharingManager:
             "device_name": cfg.get("device_name") or socket.gethostname() or "SteamVault",
             "port": int(cfg.get("remote_port", 8766)),
             "platform": sys.platform,
+            "require_pin": bool(cfg.get("remote_require_pin", False)),
         }
 
     def start_in_app(self, fastapi_app: Any) -> dict[str, Any]:
@@ -364,6 +366,7 @@ class RemoteSharingManager:
             "in_app_running": in_app_running,
             "os_service": os_svc,
             "port": port,
+            "require_pin": bool(cfg.get("remote_require_pin", False)),
             "pin": pin,
             "device_name": cfg.get("device_name") or socket.gethostname() or "SteamVault",
             "lan_ips": ips,

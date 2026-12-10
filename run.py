@@ -113,6 +113,7 @@ def main() -> None:
                 "device_name": cfg.get("device_name") or socket.gethostname() or "SteamVault",
                 "port": share_port,
                 "platform": sys.platform,
+                "require_pin": bool(cfg.get("remote_require_pin", False)),
             }
         )
         responder.start()

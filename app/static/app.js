@@ -15,10 +15,12 @@ const state = {
   sortBy: "recent",
   accountFilter: "",
   mediaFilter: "all",
+  machineFilter: "",
   exportPayload: null,
   lastExportDest: null,
-  activePeerId: "",
+  activePeerId: "", // "" = local, "__all__" = all machines, or peer id
   remoteStatus: null,
+  ctxTarget: null, // { shot, index }
 };
 
 const $ = (id) => document.getElementById(id);
@@ -100,11 +102,31 @@ async function api(path, options = {}) {
 }
 
 function apiBase() {
+  if (state.activePeerId === "__all__") return "/api/machines";
   return state.activePeerId ? `/api/remote/peers/${encodeURIComponent(state.activePeerId)}` : "/api";
+}
+
+function shotMediaBase(shot) {
+  if (shot && shot.media_base) return shot.media_base;
+  if (state.activePeerId && state.activePeerId !== "__all__") {
+    return `/api/remote/peers/${encodeURIComponent(state.activePeerId)}`;
+  }
+  return "/api";
+}
+
+function shotIsLocal(shot) {
+  if (!shot) return false;
+  if (shot.machine_id) return shot.machine_id === "local";
+  return !state.activePeerId;
 }
 
 function getGameHeaderUrl(game) {
   if (game.has_local_header) {
+    if (state.activePeerId === "__all__") {
+      const src = game.primary_source_id;
+      const base = src && src !== "local" ? `/api/remote/peers/${encodeURIComponent(src)}` : "/api";
+      return `${base}/games/${encodeURIComponent(game.game_id)}/header`;
+    }
     return `${apiBase()}/games/${encodeURIComponent(game.game_id)}/header`;
   }
   return game.cdn_header_url || null;
@@ -123,12 +145,16 @@ async function loadDiscovery(refresh = false) {
     $("stat-shots").textContent = data.total_screenshots;
     $("stat-size").textContent = formatBytes(data.total_size_bytes);
     const activePeer = getActivePeer();
-    $("hero-platform").textContent = activePeer
-      ? `Remote: ${activePeer.name}`
-      : (data.platform || "Local");
+    $("hero-platform").textContent =
+      state.activePeerId === "__all__"
+        ? "All Machines"
+        : activePeer
+        ? `Remote: ${activePeer.name}`
+        : (data.platform || "Local");
 
     updateRemoteModeControls();
     populateAccountFilter(data.accounts || []);
+    populateMachineFilter(data.machines || []);
     renderGameList();
 
     const games = getFilteredGames();
@@ -174,11 +200,33 @@ function populateAccountFilter(accounts) {
   sel.value = state.accountFilter;
 }
 
+function populateMachineFilter(machines) {
+  const sel = $("machine-filter");
+  if (state.activePeerId !== "__all__" || !machines || machines.length <= 1) {
+    sel.classList.add("hidden");
+    state.machineFilter = "";
+    return;
+  }
+  sel.classList.remove("hidden");
+  sel.innerHTML = `<option value="">All Machines (${machines.length})</option>`;
+  machines.forEach((m) => {
+    const opt = document.createElement("option");
+    opt.value = m.id;
+    opt.textContent = m.online === false ? `${m.name} (offline)` : m.name;
+    sel.appendChild(opt);
+  });
+  sel.value = machines.some((m) => m.id === state.machineFilter) ? state.machineFilter : "";
+  if (sel.value !== state.machineFilter) state.machineFilter = "";
+}
+
 function getFilteredGames() {
   if (!state.discovery) return [];
   let games = [...state.discovery.games];
   if (state.accountFilter) {
-    games = games.filter((g) => g.account_ids.includes(state.accountFilter));
+    games = games.filter((g) => (g.account_ids || []).includes(state.accountFilter));
+  }
+  if (state.activePeerId === "__all__" && state.machineFilter) {
+    games = games.filter((g) => (g.machine_ids || []).includes(state.machineFilter));
   }
   if (state.searchQuery) {
     const q = state.searchQuery.toLowerCase();
@@ -309,8 +357,14 @@ function renderEmptyState(title, desc) {
 }
 
 function getVisibleScreenshots() {
-  if (state.mediaFilter === "all") return state.screenshots;
-  return state.screenshots.filter((s) => (s.media_type || "image") === state.mediaFilter);
+  let list = state.screenshots;
+  if (state.mediaFilter !== "all") {
+    list = list.filter((s) => (s.media_type || "image") === state.mediaFilter);
+  }
+  if (state.activePeerId === "__all__" && state.machineFilter) {
+    list = list.filter((s) => s.machine_id === state.machineFilter);
+  }
+  return list;
 }
 
 function renderGallery() {
@@ -338,13 +392,15 @@ function renderGallery() {
     const isVideo = shot.media_type === "video";
     const resText = shot.width && shot.height ? `${shot.width}×${shot.height}` : "";
     const durText = isVideo && shot.duration_seconds ? formatDuration(shot.duration_seconds) : "";
+    const showMachine = state.activePeerId === "__all__" && shot.machine_name;
 
     card.innerHTML = `
       <div class="shot-media">
         <div class="shot-check" title="Select item">✓</div>
-        <img src="${apiBase()}/screenshots/${encodeURIComponent(shot.id)}/thumb" alt="${shot.filename}" loading="lazy" />
+        <img src="${shotMediaBase(shot)}/screenshots/${encodeURIComponent(shot.id)}/thumb" alt="${shot.filename}" loading="lazy" />
         ${isVideo ? `<div class="video-play-overlay"><div class="video-play-circle">▶</div></div>` : ""}
         ${isVideo ? `<span class="video-badge">VIDEO${durText ? ` · ${durText}` : ""}</span>` : ""}
+        ${showMachine ? `<span class="machine-badge"></span>` : ""}
         ${resText ? `<span class="shot-res">${resText}</span>` : ""}
       </div>
       <div class="shot-footer">
@@ -352,6 +408,9 @@ function renderGallery() {
         <span class="shot-size">${formatBytes(shot.size_bytes)}</span>
       </div>
     `;
+    if (showMachine) {
+      card.querySelector(".machine-badge").textContent = shot.machine_name;
+    }
 
     const checkEl = card.querySelector(".shot-check");
     checkEl.addEventListener("click", (e) => {
@@ -365,6 +424,11 @@ function renderGallery() {
       } else {
         openLightbox(index);
       }
+    });
+
+    card.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      openContextMenu(e.clientX, e.clientY, shot, index);
     });
 
     grid.appendChild(card);
@@ -421,15 +485,20 @@ function openLightbox(index) {
     imgEl.classList.add("hidden");
     imgEl.src = "";
     vidEl.classList.remove("hidden");
-    vidEl.src = `${apiBase()}/screenshots/${encodeURIComponent(shot.id)}/video`;
+    vidEl.src = `${shotMediaBase(shot)}/screenshots/${encodeURIComponent(shot.id)}/video`;
     vidEl.play().catch(() => {});
   } else {
     vidEl.pause();
     vidEl.src = "";
     vidEl.classList.add("hidden");
     imgEl.classList.remove("hidden");
-    imgEl.src = `${apiBase()}/screenshots/${encodeURIComponent(shot.id)}/image`;
+    imgEl.src = `${shotMediaBase(shot)}/screenshots/${encodeURIComponent(shot.id)}/image`;
   }
+
+  const isLocal = shotIsLocal(shot);
+  $("lightbox-reveal").classList.toggle("hidden", !isLocal);
+  $("lightbox-upload").classList.toggle("hidden", !isLocal);
+  $("lightbox-delete").classList.toggle("hidden", !isLocal);
 
   $("lightbox-filename").textContent = shot.filename;
   const res = shot.width && shot.height ? `${shot.width}×${shot.height} · ` : "";
@@ -676,7 +745,23 @@ async function runLocalExport(payload) {
     });
 
     let res;
-    if (state.activePeerId) {
+    if (state.activePeerId === "__all__") {
+      const items = payload.game_id
+        ? getVisibleScreenshots()
+        : state.screenshots.filter((s) => (payload.screenshot_ids || []).includes(s.id));
+      res = await api("/api/machines/download", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          items,
+          destination_dir: dest,
+          organize_by_game: organize,
+          skip_duplicates: skipDups,
+          mode: "export",
+        }),
+      });
+      res = { copied: res.saved, skipped: res.skipped || 0, total: items.length, destination: res.path || dest };
+    } else if (state.activePeerId) {
       const items = payload.game_id
         ? state.screenshots
         : state.screenshots.filter((s) => (payload.screenshot_ids || []).includes(s.id));
@@ -725,33 +810,38 @@ async function runLocalExport(payload) {
 // network sharing and remote devices
 
 function getActivePeer() {
-  if (!state.activePeerId || !state.remoteStatus) return null;
+  if (!state.activePeerId || state.activePeerId === "__all__" || !state.remoteStatus) return null;
   return (state.remoteStatus.peers || []).find((p) => p.id === state.activePeerId) || null;
 }
 
 function updateRemoteModeControls() {
-  const isRemote = Boolean(state.activePeerId);
-  $("btn-open-folder").classList.toggle("hidden", isRemote);
-  $("btn-upload-game").classList.toggle("hidden", isRemote);
-  $("btn-upload-selected").classList.toggle("hidden", isRemote);
-  $("btn-delete-selected").classList.toggle("hidden", isRemote);
-  $("lightbox-reveal").classList.toggle("hidden", isRemote);
-  $("lightbox-upload").classList.toggle("hidden", isRemote);
-  $("lightbox-delete").classList.toggle("hidden", isRemote);
+  const isRemoteOnly = Boolean(state.activePeerId && state.activePeerId !== "__all__");
+  const isAll = state.activePeerId === "__all__";
+  $("btn-open-folder").classList.toggle("hidden", isRemoteOnly || isAll);
+  $("btn-upload-game").classList.toggle("hidden", isRemoteOnly || isAll);
+  $("btn-upload-selected").classList.toggle("hidden", isRemoteOnly || isAll);
+  $("btn-delete-selected").classList.toggle("hidden", isRemoteOnly || isAll);
 }
 
 function populateDeviceSwitcher(peers) {
   const sel = $("device-switcher");
   const current = state.activePeerId;
   sel.innerHTML = `<option value="">This Device (Local)</option>`;
+  if (peers && peers.length > 0) {
+    const allOpt = document.createElement("option");
+    allOpt.value = "__all__";
+    allOpt.textContent = `All Machines (${peers.length + 1})`;
+    sel.appendChild(allOpt);
+  }
   (peers || []).forEach((p) => {
     const opt = document.createElement("option");
     opt.value = p.id;
     opt.textContent = `Remote: ${p.name}`;
     sel.appendChild(opt);
   });
-  sel.value = (peers || []).some((p) => p.id === current) ? current : "";
-  if (sel.value !== current) state.activePeerId = "";
+  const valid = current === "" || (current === "__all__" && peers && peers.length > 0) || (peers || []).some((p) => p.id === current);
+  sel.value = valid ? current : "";
+  if (!valid) state.activePeerId = "";
 }
 
 async function refreshRemoteStatus() {
@@ -768,6 +858,8 @@ async function refreshRemoteStatus() {
     $("net-enable-sharing").checked = Boolean(st.enabled);
     $("net-enable-os-service").checked = Boolean(st.os_service && st.os_service.active);
     $("net-os-service-row").classList.toggle("hidden", !(st.os_service && st.os_service.supported));
+    $("net-require-pin").checked = Boolean(st.require_pin);
+    $("net-pin-group").classList.toggle("hidden", !st.require_pin);
 
     $("net-device-name").value = st.device_name || "";
     $("net-port-input").value = st.port || 8766;
@@ -775,10 +867,14 @@ async function refreshRemoteStatus() {
 
     if (st.os_service && st.os_service.active) {
       $("modal-net-title").textContent = "Background Service Active";
-      $("modal-net-desc").textContent = "This device stays reachable on your LAN even when SteamVault is closed.";
+      $("modal-net-desc").textContent = st.require_pin
+        ? "Always reachable on your LAN (PIN protected)."
+        : "Always reachable on your LAN (1-click Quick Connect enabled).";
     } else if (st.enabled) {
       $("modal-net-title").textContent = "LAN Sharing Active (In-App)";
-      $("modal-net-desc").textContent = "Other SteamVault instances on your Wi-Fi/LAN can browse and download while this window is open.";
+      $("modal-net-desc").textContent = st.require_pin
+        ? "Reachable on your LAN while open (PIN protected)."
+        : "Reachable on your LAN while open (1-click Quick Connect enabled).";
     } else {
       $("modal-net-title").textContent = "Remote Sharing Disabled";
       $("modal-net-desc").textContent = "Enable to browse and download screenshots/videos from another PC or Steam Deck on your network.";
@@ -790,7 +886,7 @@ async function refreshRemoteStatus() {
       st.urls.forEach((u) => {
         const chip = document.createElement("div");
         chip.className = "info-chip";
-        chip.textContent = `${u}  (PIN: ${st.pin})`;
+        chip.textContent = st.require_pin ? `${u}  (PIN: ${st.pin})` : `${u}  (Quick Connect: no PIN)`;
         urlsEl.appendChild(chip);
       });
     } else {
@@ -802,6 +898,160 @@ async function refreshRemoteStatus() {
   } catch (err) {
     toast(err.message, "error");
     return null;
+  }
+}
+
+async function quickConnectPeer(url, name, pin = "") {
+  try {
+    const res = await api("/api/remote/peers", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url, pin, name: name || null }),
+    });
+    await refreshRemoteStatus();
+    state.activePeerId = res.peer.id;
+    $("device-switcher").value = res.peer.id;
+    closeModal("network-modal");
+    await loadDiscovery(false);
+    toast(`Connected to ${res.peer.name}`, "success");
+  } catch (err) {
+    toast(err.message, "error");
+  }
+}
+
+async function scanLanDevices() {
+  const btn = $("btn-scan-lan");
+  btn.disabled = true;
+  btn.textContent = "Scanning…";
+  try {
+    const res = await api("/api/remote/scan");
+    const list = $("lan-discovered-list");
+    list.innerHTML = "";
+    const found = res.discovered || [];
+    if (!found.length) {
+      list.innerHTML = `<div class="muted small">No other SteamVault hosts found on LAN. Make sure sharing is enabled on the other device, or enter its IP below.</div>`;
+    } else {
+      found.forEach((d) => {
+        const row = document.createElement("div");
+        row.className = "peer-row";
+        row.innerHTML = `
+          <div class="peer-row-info">
+            <strong></strong>
+            <span></span>
+          </div>
+          <div class="peer-row-actions">
+            <button class="btn btn-primary btn-sm quick-connect-btn" type="button"></button>
+          </div>
+        `;
+        row.querySelector("strong").textContent = d.name;
+        row.querySelector("span").textContent = d.require_pin ? `${d.url} · PIN required` : `${d.url} · Open LAN`;
+        const qbtn = row.querySelector(".quick-connect-btn");
+        qbtn.textContent = d.require_pin ? "Enter PIN" : "Quick Connect";
+        qbtn.addEventListener("click", async () => {
+          if (d.require_pin) {
+            $("peer-url-input").value = d.url;
+            $("peer-name-input").value = d.name;
+            $("peer-pin-input").focus();
+          } else {
+            qbtn.disabled = true;
+            qbtn.textContent = "Connecting…";
+            await quickConnectPeer(d.url, d.name, "");
+            qbtn.disabled = false;
+            qbtn.textContent = "Quick Connect";
+          }
+        });
+        list.appendChild(row);
+      });
+    }
+  } catch (err) {
+    toast(err.message, "error");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Scan Local Network";
+  }
+}
+
+// right-click context menu
+
+function openContextMenu(x, y, shot, index) {
+  state.ctxTarget = { shot, index };
+  const menu = $("card-context-menu");
+  const isLocal = shotIsLocal(shot);
+  const isVideo = shot.media_type === "video";
+  const multiSelected = state.selectedIds.size > 1 && state.selectedIds.has(shot.id);
+
+  menu.querySelector('[data-action="preview"]').textContent = isVideo ? "Play Video" : "Open Preview";
+  menu.querySelector('[data-action="copy-clipboard"]').classList.toggle("hidden", isVideo);
+  menu.querySelector('[data-action="download"]').textContent = multiSelected
+    ? `Download ${state.selectedIds.size} Selected…`
+    : "Download / Save As…";
+  menu.querySelector('[data-action="copy-folder"]').textContent = multiSelected
+    ? `Copy ${state.selectedIds.size} Selected to Folder…`
+    : "Copy to Folder…";
+
+  $("ctx-local-sep").classList.toggle("hidden", !isLocal);
+  menu.querySelectorAll(".ctx-local-only").forEach((el) => el.classList.toggle("hidden", !isLocal));
+
+  menu.classList.remove("hidden");
+  const rect = menu.getBoundingClientRect();
+  const clampedX = Math.min(x, window.innerWidth - rect.width - 10);
+  const clampedY = Math.min(y, window.innerHeight - rect.height - 10);
+  menu.style.left = `${Math.max(8, clampedX)}px`;
+  menu.style.top = `${Math.max(8, clampedY)}px`;
+}
+
+function closeContextMenu() {
+  $("card-context-menu").classList.add("hidden");
+  state.ctxTarget = null;
+}
+
+async function copyImageToClipboard(shot) {
+  try {
+    const peerId = shotIsLocal(shot) ? null : (shot.machine_id || state.activePeerId);
+    await api("/api/screenshots/copy-clipboard", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ screenshot_id: shot.id, peer_id: peerId }),
+    });
+    toast("Image copied to clipboard", "success");
+  } catch (err) {
+    toast(err.message, "error");
+  }
+}
+
+async function downloadItems(items) {
+  if (!items || !items.length) return;
+  try {
+    let res;
+    if (state.activePeerId === "__all__") {
+      res = await api("/api/machines/download", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items, mode: "download" }),
+      });
+    } else if (state.activePeerId) {
+      res = await api("/api/remote/download", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ peer_id: state.activePeerId, items, mode: "download" }),
+      });
+    } else {
+      res = await api("/api/screenshots/download-selected", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ screenshot_ids: items.map((s) => s.id) }),
+      });
+    }
+    if (!res.cancelled && res.saved > 0) {
+      toast(
+        res.saved === 1 ? `Saved to ${res.path}` : `Downloaded ${res.saved} items to ${res.path}`,
+        "success"
+      );
+    } else if (res.errors && res.errors.length) {
+      toast(res.errors[0], "error");
+    }
+  } catch (err) {
+    toast(err.message, "error");
   }
 }
 
@@ -921,6 +1171,12 @@ function bindEvents() {
     if (state.selectedGameId) await selectGame(state.selectedGameId);
   });
 
+  $("machine-filter").addEventListener("change", () => {
+    state.machineFilter = $("machine-filter").value;
+    renderGameList();
+    renderGallery();
+  });
+
   // Media filter (All / Photos / Videos)
   document.querySelectorAll("#media-filter .density-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -982,33 +1238,8 @@ function bindEvents() {
     btn.disabled = true;
     btn.textContent = ids.length === 1 ? "Saving…" : `Saving ${ids.length}…`;
     try {
-      let res;
-      if (state.activePeerId) {
-        const items = state.screenshots.filter((s) => ids.includes(s.id));
-        res = await api("/api/remote/download", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ peer_id: state.activePeerId, items, mode: "download" }),
-        });
-      } else {
-        res = await api("/api/screenshots/download-selected", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ screenshot_ids: ids }),
-        });
-      }
-      if (!res.cancelled && res.saved > 0) {
-        toast(
-          res.saved === 1
-            ? `Saved to ${res.path}`
-            : `Downloaded ${res.saved} items to ${res.path}`,
-          "success"
-        );
-      } else if (res.errors && res.errors.length) {
-        toast(res.errors[0], "error");
-      }
-    } catch (err) {
-      toast(err.message, "error");
+      const items = state.screenshots.filter((s) => ids.includes(s.id));
+      await downloadItems(items);
     } finally {
       btn.disabled = false;
       btn.textContent = orig;
@@ -1115,24 +1346,7 @@ function bindEvents() {
     btn.disabled = true;
     btn.textContent = "Saving…";
     try {
-      let res;
-      if (state.activePeerId) {
-        res = await api("/api/remote/download", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ peer_id: state.activePeerId, items: [shot], mode: "download" }),
-        });
-        if (!res.cancelled && res.saved > 0) toast(`Saved to ${res.path}`, "success");
-      } else {
-        res = await api("/api/screenshots/save-as", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ screenshot_id: shot.id }),
-        });
-        if (res.saved) toast(`Saved to ${res.path}`, "success");
-      }
-    } catch (err) {
-      toast(err.message, "error");
+      await downloadItems([shot]);
     } finally {
       btn.disabled = false;
       btn.textContent = orig;
@@ -1143,7 +1357,49 @@ function bindEvents() {
     if (shot) deleteScreenshots([shot.id]);
   });
 
+  document.addEventListener("click", () => closeContextMenu());
+  window.addEventListener("blur", () => closeContextMenu());
+  $("card-context-menu").addEventListener("click", async (e) => {
+    e.stopPropagation();
+    const btn = e.target.closest(".ctx-item");
+    if (!btn || !state.ctxTarget) return;
+    const { shot, index } = state.ctxTarget;
+    const action = btn.dataset.action;
+    const multi = state.selectedIds.size > 1 && state.selectedIds.has(shot.id);
+    const targetItems = multi
+      ? state.screenshots.filter((s) => state.selectedIds.has(s.id))
+      : [shot];
+    closeContextMenu();
+
+    if (action === "preview") {
+      openLightbox(index);
+    } else if (action === "copy-clipboard") {
+      await copyImageToClipboard(shot);
+    } else if (action === "download") {
+      await downloadItems(targetItems);
+    } else if (action === "copy-folder") {
+      openExportModal(
+        { screenshot_ids: targetItems.map((s) => s.id) },
+        targetItems.length === 1 ? `Copy "${shot.filename}" to Folder` : `Copy ${targetItems.length} Items to Folder`
+      );
+    } else if (action === "copy-path") {
+      try {
+        await navigator.clipboard.writeText(shot.path);
+        toast("File path copied", "success");
+      } catch {
+        toast(shot.path, "info");
+      }
+    } else if (action === "reveal") {
+      revealFolder({ screenshot_id: shot.id });
+    } else if (action === "drive") {
+      triggerDriveUpload({ screenshot_ids: targetItems.map((s) => s.id) });
+    } else if (action === "delete") {
+      deleteScreenshots(targetItems.map((s) => s.id));
+    }
+  });
+
   document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeContextMenu();
     if (state.lightboxIndex >= 0) {
       if (e.key === "Escape") closeLightbox();
       else if (e.key === "ArrowLeft") stepLightbox(-1);
@@ -1173,6 +1429,23 @@ function bindEvents() {
   $("btn-open-network").addEventListener("click", async () => {
     await refreshRemoteStatus();
     openModal("network-modal");
+    scanLanDevices();
+  });
+
+  $("net-require-pin").addEventListener("change", async (e) => {
+    const reqPin = e.target.checked;
+    try {
+      await api("/api/remote/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ require_pin: reqPin }),
+      });
+      await refreshRemoteStatus();
+      toast(reqPin ? "PIN protection enabled" : "Quick Connect enabled (no PIN required)", "success");
+    } catch (err) {
+      toast(err.message, "error");
+      await refreshRemoteStatus();
+    }
   });
 
   $("net-enable-sharing").addEventListener("change", async (e) => {
@@ -1232,6 +1505,7 @@ function bindEvents() {
         body: JSON.stringify({
           device_name: $("net-device-name").value.trim(),
           remote_port: parseInt($("net-port-input").value, 10) || 8766,
+          require_pin: $("net-require-pin").checked,
           remote_pin: $("net-pin-input").value.trim(),
         }),
       });
@@ -1242,69 +1516,24 @@ function bindEvents() {
     }
   });
 
-  $("btn-scan-lan").addEventListener("click", async () => {
-    const btn = $("btn-scan-lan");
-    btn.disabled = true;
-    btn.textContent = "Scanning…";
-    try {
-      const res = await api("/api/remote/scan");
-      const list = $("lan-discovered-list");
-      list.innerHTML = "";
-      const found = res.discovered || [];
-      if (!found.length) {
-        list.innerHTML = `<div class="muted small">No other SteamVault hosts found on LAN. Make sure sharing is enabled on the other device, or enter its IP manually below.</div>`;
-      } else {
-        found.forEach((d) => {
-          const b = document.createElement("button");
-          b.type = "button";
-          b.className = "preset-btn cloud";
-          b.innerHTML = `<strong></strong><span></span>`;
-          b.querySelector("strong").textContent = d.name;
-          b.querySelector("span").textContent = d.url;
-          b.addEventListener("click", () => {
-            $("peer-url-input").value = d.url;
-            $("peer-name-input").value = d.name;
-            $("peer-pin-input").focus();
-          });
-          list.appendChild(b);
-        });
-      }
-    } catch (err) {
-      toast(err.message, "error");
-    } finally {
-      btn.disabled = false;
-      btn.textContent = "Scan Local Network";
-    }
-  });
+  $("btn-scan-lan").addEventListener("click", scanLanDevices);
 
   $("btn-add-peer").addEventListener("click", async () => {
     const url = $("peer-url-input").value.trim();
     const pin = $("peer-pin-input").value.trim();
     const name = $("peer-name-input").value.trim();
-    if (!url || !pin) {
-      toast("Enter both the device address and access PIN", "error");
+    if (!url) {
+      toast("Enter the device address (e.g. http://192.168.1.50:8766)", "error");
       return;
     }
     const btn = $("btn-add-peer");
     btn.disabled = true;
     btn.textContent = "Connecting…";
     try {
-      const res = await api("/api/remote/peers", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url, pin, name: name || null }),
-      });
+      await quickConnectPeer(url, name, pin);
       $("peer-url-input").value = "";
       $("peer-pin-input").value = "";
       $("peer-name-input").value = "";
-      await refreshRemoteStatus();
-      state.activePeerId = res.peer.id;
-      $("device-switcher").value = res.peer.id;
-      closeModal("network-modal");
-      await loadDiscovery(false);
-      toast(`Connected to ${res.peer.name}`, "success");
-    } catch (err) {
-      toast(err.message, "error");
     } finally {
       btn.disabled = false;
       btn.textContent = "Connect & Save";

@@ -101,11 +101,22 @@ def test_remote_sharing_status_and_pin_guard():
     pin = status.json()["pin"]
     assert len(pin) >= 6
 
-    # missing or wrong PIN is rejected
+    # quick connect mode (require_pin=False) allows ping without PIN
+    client.post("/api/remote/config", json={"require_pin": False})
+    assert client.get("/api/share/ping").status_code == 200
+
+    # hardened mode (require_pin=True) blocks missing/wrong PIN and accepts valid PIN
+    client.post("/api/remote/config", json={"require_pin": True})
     assert client.get("/api/share/ping").status_code == 401
     assert client.get("/api/share/ping", headers={"X-SteamVault-Pin": "000000"}).status_code == 401
-
-    # valid PIN succeeds
     ok = client.get("/api/share/ping", headers={"X-SteamVault-Pin": pin})
     assert ok.status_code == 200
     assert ok.json()["ok"] is True
+
+    # reset back to default quick connect
+    client.post("/api/remote/config", json={"require_pin": False})
+
+    # unified all-machines discovery works
+    all_disc = client.get("/api/machines/discovery")
+    assert all_disc.status_code == 200
+    assert len(all_disc.json()["machines"]) >= 1

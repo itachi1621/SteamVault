@@ -149,6 +149,9 @@
           <button id="btn-delete-selected" class="btn btn-danger btn-sm">Delete</button>
         </div>
         <div class="toolbar-right">
+          <select id="machine-filter" class="toolbar-select hidden" aria-label="Filter by machine">
+            <option value="">All Machines</option>
+          </select>
           <div class="density-toggle" id="media-filter" role="group" aria-label="Media type">
             <button class="density-btn active" data-media="all" title="Show screenshots and videos">All</button>
             <button class="density-btn" data-media="image" title="Screenshots only">Photos</button>
@@ -372,11 +375,15 @@
           <h4>1. Share This Device (Host)</h4>
           <label class="checkbox-row" style="margin-bottom:8px;">
             <input type="checkbox" id="net-enable-sharing" />
-            <span><strong>Enable LAN Sharing</strong> (read-only access protected by PIN)</span>
+            <span><strong>Enable LAN Sharing</strong> (read-only view &amp; download over Wi-Fi/LAN)</span>
           </label>
-          <label class="checkbox-row" id="net-os-service-row">
+          <label class="checkbox-row" id="net-os-service-row" style="margin-bottom:8px;">
             <input type="checkbox" id="net-enable-os-service" />
             <span><strong>Run as background service</strong> (stays online even when SteamVault is closed, ideal for Steam Deck)</span>
+          </label>
+          <label class="checkbox-row" style="margin-bottom:8px;">
+            <input type="checkbox" id="net-require-pin" />
+            <span><strong>Require PIN (optional hardening)</strong> (off by default for 1-click Quick Connect on trusted LANs)</span>
           </label>
 
           <div class="net-creds-box" id="net-host-details" style="margin-top:12px;">
@@ -390,13 +397,15 @@
                 <input id="net-port-input" type="number" min="1024" max="65535" value="8766" />
               </div>
             </div>
-            <div class="form-group">
+            <div class="form-group" id="net-pin-group">
               <label for="net-pin-input">Access PIN</label>
               <div class="input-with-btn">
                 <input id="net-pin-input" type="text" />
                 <button id="btn-regen-pin" class="btn btn-secondary btn-sm" type="button">New PIN</button>
-                <button id="btn-save-net-config" class="btn btn-primary btn-sm" type="button">Save</button>
               </div>
+            </div>
+            <div style="display:flex;justify-content:flex-end;margin-bottom:10px;">
+              <button id="btn-save-net-config" class="btn btn-primary btn-sm" type="button">Save Host Settings</button>
             </div>
             <div id="net-urls-list" class="chip-list"></div>
           </div>
@@ -404,19 +413,19 @@
 
         <div class="setup-section">
           <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
-            <h4 style="margin:0;">2. Connect to Another Device</h4>
+            <h4 style="margin:0;">2. Quick Connect (Other Devices)</h4>
             <button id="btn-scan-lan" class="btn btn-secondary btn-sm" type="button">Scan Local Network</button>
           </div>
           <div id="lan-discovered-list" class="preset-grid" style="margin-bottom:10px;"></div>
 
           <div class="form-row-2">
             <div class="form-group">
-              <label for="peer-url-input">Device Address</label>
+              <label for="peer-url-input">Device Address (manual)</label>
               <input id="peer-url-input" type="text" placeholder="http://192.168.1.50:8766" />
             </div>
             <div class="form-group">
-              <label for="peer-pin-input">Access PIN</label>
-              <input id="peer-pin-input" type="text" placeholder="6-digit PIN" />
+              <label for="peer-pin-input">PIN (only if required)</label>
+              <input id="peer-pin-input" type="text" placeholder="Leave blank if open" />
             </div>
           </div>
           <div class="input-with-btn" style="margin-bottom:12px;">
@@ -431,6 +440,19 @@
         <button class="btn btn-primary modal-close" data-close="network-modal">Done</button>
       </div>
     </div>
+  </div>
+
+  <!-- Right-Click Context Menu -->
+  <div class="context-menu hidden" id="card-context-menu" role="menu">
+    <button class="ctx-item" data-action="preview">Open Preview</button>
+    <button class="ctx-item" data-action="copy-clipboard">Copy Image to Clipboard</button>
+    <button class="ctx-item" data-action="download">Download / Save As…</button>
+    <button class="ctx-item" data-action="copy-folder">Copy to Folder…</button>
+    <div class="ctx-sep" id="ctx-local-sep"></div>
+    <button class="ctx-item ctx-local-only" data-action="copy-path">Copy File Path</button>
+    <button class="ctx-item ctx-local-only" data-action="reveal">Show in File Manager</button>
+    <button class="ctx-item ctx-local-only" data-action="drive">Upload to Google Drive</button>
+    <button class="ctx-item ctx-local-only ctx-danger" data-action="delete">Delete</button>
   </div>
 
   <!-- Toast Container -->

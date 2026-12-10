@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import re
 import secrets
 import shutil
 import sys
+import tempfile
 import threading
 import urllib.error
 import urllib.parse
@@ -31,6 +33,7 @@ from .remote_service import (
 )
 from .steam_discovery import (
     DiscoveryResult,
+    copy_image_to_clipboard,
     detect_export_presets,
     discover_screenshots,
     ensure_clip_mp4,
@@ -68,15 +71,16 @@ async def remote_pin_guard(request: Request, call_next: Any) -> Any:
     is_loopback = client_host in ("127.0.0.1", "::1", "localhost", "testclient", "")
     path = request.url.path
 
-    # allow local desktop UI freely; enforce PIN and read-only scope for LAN requests
+    # allow local desktop UI freely; enforce read-only scope (and optional PIN) for LAN requests
     if not is_loopback or path == "/api/share/ping":
         if not any(pat.match(path) for pat in _REMOTE_ALLOWED_PATTERNS):
             return JSONResponse({"detail": "Endpoint not allowed over remote connection"}, status_code=403)
         cfg = load_config()
-        expected_pin = ensure_remote_pin(cfg)
-        provided_pin = (request.headers.get("X-SteamVault-Pin") or request.query_params.get("pin") or "").strip()
-        if not provided_pin or not secrets.compare_digest(provided_pin, expected_pin):
-            return JSONResponse({"detail": "Invalid or missing SteamVault PIN"}, status_code=401)
+        if cfg.get("remote_require_pin", False):
+            expected_pin = ensure_remote_pin(cfg)
+            provided_pin = (request.headers.get("X-SteamVault-Pin") or request.query_params.get("pin") or "").strip()
+            if not provided_pin or not secrets.compare_digest(provided_pin, expected_pin):
+                return JSONResponse({"detail": "Invalid or missing SteamVault PIN"}, status_code=401)
 
     return await call_next(request)
 
@@ -152,6 +156,7 @@ class RemoteToggleRequest(BaseModel):
 class RemoteConfigRequest(BaseModel):
     device_name: str | None = None
     remote_port: int | None = None
+    require_pin: bool | None = None
     remote_pin: str | None = None
     regenerate_pin: bool = False
 
@@ -159,7 +164,20 @@ class RemoteConfigRequest(BaseModel):
 class RemotePeerRequest(BaseModel):
     name: str | None = None
     url: str
-    pin: str
+    pin: str = ""
+
+
+class ClipboardCopyRequest(BaseModel):
+    screenshot_id: str
+    peer_id: str | None = None
+
+
+class MixedDownloadRequest(BaseModel):
+    items: list[dict[str, Any]]  # [{id, filename, media_type, game_name, machine_id}]
+    destination_dir: str | None = None
+    organize_by_game: bool = False
+    skip_duplicates: bool = True
+    mode: str = "download"  # "download" | "export"
 
 
 class RemoteDownloadRequest(BaseModel):
@@ -673,6 +691,8 @@ def api_remote_config(req: RemoteConfigRequest) -> dict[str, Any]:
         if int(cfg.get("remote_port", 8766)) != req.remote_port:
             cfg["remote_port"] = req.remote_port
             port_changed = True
+    if req.require_pin is not None:
+        cfg["remote_require_pin"] = req.require_pin
     if req.regenerate_pin:
         cfg["remote_pin"] = f"{secrets.randbelow(900000) + 100000}"
     elif req.remote_pin is not None and req.remote_pin.strip():
@@ -700,11 +720,9 @@ def api_remote_add_peer(req: RemotePeerRequest) -> dict[str, Any]:
     raw_url = req.url.strip().rstrip("/")
     if not raw_url.startswith(("http://", "https://")):
         raw_url = f"http://{raw_url}"
-    pin = req.pin.strip()
-    if not pin:
-        raise HTTPException(status_code=400, detail="PIN is required")
+    pin = (req.pin or "").strip()
 
-    # verify connectivity and PIN before saving
+    # verify connectivity (and PIN if the remote host enforces hardening) before saving
     test_peer = {"url": raw_url, "pin": pin}
     with _remote_request(test_peer, "/api/share/ping", timeout=5.0) as resp:
         info = json.loads(resp.read().decode("utf-8", errors="replace"))
@@ -863,3 +881,265 @@ def api_remote_download(req: RemoteDownloadRequest) -> dict[str, Any]:
             errors.append(f"{fname}: {exc}")
 
     return {"saved": saved, "cancelled": False, "path": str(dest_dir), "errors": errors}
+
+
+@app.post("/api/screenshots/copy-clipboard")
+def api_copy_clipboard(req: ClipboardCopyRequest) -> dict[str, Any]:
+    """Copy a local or remote screenshot image to the OS clipboard."""
+    if req.peer_id:
+        peer = _find_peer(req.peer_id)
+        with tempfile.TemporaryDirectory(prefix="steamvault_clip_") as tmpdir:
+            tmp_path = Path(tmpdir) / "clipboard_image.jpg"
+            with _remote_request(peer, f"/api/screenshots/{urllib.parse.quote(req.screenshot_id)}/image", timeout=20.0) as resp:
+                ctype = (resp.headers.get("Content-Type") or "").lower()
+                if "png" in ctype:
+                    tmp_path = Path(tmpdir) / "clipboard_image.png"
+                with tmp_path.open("wb") as out_f:
+                    shutil.copyfileobj(resp, out_f)
+            try:
+                copy_image_to_clipboard(tmp_path)
+            except Exception as exc:
+                raise HTTPException(status_code=500, detail=str(exc)) from exc
+        return {"ok": True}
+
+    result = get_discovery()
+    shot = result.screenshots_by_id.get(req.screenshot_id)
+    if not shot:
+        raise HTTPException(status_code=404, detail="Screenshot not found")
+    if shot.media_type == "video":
+        raise HTTPException(status_code=400, detail="Clipboard copy is for screenshots; use Download or Copy to Folder for videos")
+    try:
+        copy_image_to_clipboard(Path(shot.path))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    return {"ok": True}
+
+
+@app.get("/api/machines/discovery")
+def api_machines_discovery(refresh: bool = Query(default=False)) -> dict[str, Any]:
+    """Aggregate games and stats across This Device and all reachable remote peers."""
+    cfg = load_config()
+    local_name = cfg.get("device_name") or "This Device"
+    local_res = get_discovery(refresh=refresh).summary_dict()
+
+    peers = cfg.get("remote_peers", [])
+    qs = "?refresh=true" if refresh else ""
+    remote_results: list[tuple[dict[str, Any], dict[str, Any] | None]] = []
+
+    def _fetch(peer: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any] | None]:
+        try:
+            with _remote_request(peer, f"/api/discovery{qs}", timeout=4.0) as resp:
+                return peer, json.loads(resp.read().decode("utf-8", errors="replace"))
+        except Exception:
+            return peer, None
+
+    if peers:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(peers))) as pool:
+            remote_results = list(pool.map(_fetch, peers))
+
+    merged_games: dict[str, dict[str, Any]] = {}
+    machines: list[dict[str, Any]] = [{"id": "local", "name": local_name, "online": True}]
+    offline_peers: list[str] = []
+
+    def _merge_source(source_id: str, source_name: str, data: dict[str, Any]) -> None:
+        for g in data.get("games", []):
+            gid = str(g["game_id"])
+            if gid not in merged_games:
+                entry = dict(g)
+                entry["machines"] = [{"id": source_id, "name": source_name}]
+                entry["machine_ids"] = [source_id]
+                entry["primary_source_id"] = source_id
+                merged_games[gid] = entry
+            else:
+                cur = merged_games[gid]
+                cur["screenshot_count"] = cur.get("screenshot_count", 0) + g.get("screenshot_count", 0)
+                cur["video_count"] = cur.get("video_count", 0) + g.get("video_count", 0)
+                cur["image_count"] = cur.get("image_count", 0) + g.get("image_count", 0)
+                cur["total_size_bytes"] = cur.get("total_size_bytes", 0) + g.get("total_size_bytes", 0)
+                cur["latest_timestamp"] = max(cur.get("latest_timestamp", 0), g.get("latest_timestamp", 0))
+                if source_id not in cur["machine_ids"]:
+                    cur["machine_ids"].append(source_id)
+                    cur["machines"].append({"id": source_id, "name": source_name})
+
+    _merge_source("local", local_name, local_res)
+
+    total_shots = local_res.get("total_screenshots", 0)
+    total_videos = local_res.get("total_videos", 0)
+    total_size = local_res.get("total_size_bytes", 0)
+
+    for peer, pdata in remote_results:
+        pid = str(peer["id"])
+        pname = str(peer.get("name") or peer.get("url"))
+        if pdata is None:
+            machines.append({"id": pid, "name": pname, "online": False})
+            offline_peers.append(pname)
+            continue
+        machines.append({"id": pid, "name": pname, "online": True})
+        _merge_source(pid, pname, pdata)
+        total_shots += pdata.get("total_screenshots", 0)
+        total_videos += pdata.get("total_videos", 0)
+        total_size += pdata.get("total_size_bytes", 0)
+
+    games_list = sorted(
+        merged_games.values(),
+        key=lambda g: (g.get("latest_timestamp", 0), g.get("screenshot_count", 0)),
+        reverse=True,
+    )
+
+    return {
+        "platform": "All Machines",
+        "steam_roots": local_res.get("steam_roots", []),
+        "accounts": [],
+        "machines": machines,
+        "offline_peers": offline_peers,
+        "total_games": len(games_list),
+        "total_screenshots": total_shots,
+        "total_videos": total_videos,
+        "total_size_bytes": total_size,
+        "games": games_list,
+    }
+
+
+@app.get("/api/machines/games/{game_id}/screenshots")
+def api_machines_game_shots(game_id: str) -> dict[str, Any]:
+    """Fetch a game's screenshots/videos across This Device and all reachable remote peers."""
+    cfg = load_config()
+    local_name = cfg.get("device_name") or "This Device"
+    local_disc = get_discovery()
+
+    combined_shots: list[dict[str, Any]] = []
+    game_meta: dict[str, Any] | None = None
+    machines_present: list[dict[str, str]] = []
+
+    local_game = next((g for g in local_disc.games if g.game_id == game_id), None)
+    if local_game:
+        game_meta = local_game.to_dict()
+        machines_present.append({"id": "local", "name": local_name})
+        for s in local_disc.screenshots_by_game.get(game_id, []):
+            d = s.to_dict()
+            d["machine_id"] = "local"
+            d["machine_name"] = local_name
+            d["media_base"] = "/api"
+            combined_shots.append(d)
+
+    peers = cfg.get("remote_peers", [])
+
+    def _fetch_game(peer: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any] | None]:
+        try:
+            with _remote_request(peer, f"/api/games/{urllib.parse.quote(game_id)}/screenshots", timeout=5.0) as resp:
+                return peer, json.loads(resp.read().decode("utf-8", errors="replace"))
+        except Exception:
+            return peer, None
+
+    if peers:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(peers))) as pool:
+            for peer, pdata in pool.map(_fetch_game, peers):
+                if not pdata:
+                    continue
+                pid = str(peer["id"])
+                pname = str(peer.get("name") or peer.get("url"))
+                machines_present.append({"id": pid, "name": pname})
+                if game_meta is None:
+                    game_meta = dict(pdata["game"])
+                else:
+                    pg = pdata["game"]
+                    game_meta["screenshot_count"] += pg.get("screenshot_count", 0)
+                    game_meta["video_count"] = game_meta.get("video_count", 0) + pg.get("video_count", 0)
+                    game_meta["image_count"] = game_meta.get("image_count", 0) + pg.get("image_count", 0)
+                    game_meta["total_size_bytes"] += pg.get("total_size_bytes", 0)
+                    game_meta["latest_timestamp"] = max(game_meta.get("latest_timestamp", 0), pg.get("latest_timestamp", 0))
+                for s in pdata.get("screenshots", []):
+                    d = dict(s)
+                    d["machine_id"] = pid
+                    d["machine_name"] = pname
+                    d["media_base"] = f"/api/remote/peers/{urllib.parse.quote(pid)}"
+                    combined_shots.append(d)
+
+    if game_meta is None:
+        raise HTTPException(status_code=404, detail="Game not found on any reachable machine")
+
+    combined_shots.sort(key=lambda s: s.get("created_at", 0), reverse=True)
+    game_meta["machines"] = machines_present
+    return {"game": game_meta, "screenshots": combined_shots}
+
+
+@app.post("/api/machines/download")
+def api_machines_download(req: MixedDownloadRequest) -> dict[str, Any]:
+    """Download or copy a mixed selection of local and remote items in one operation."""
+    if not req.items:
+        raise HTTPException(status_code=400, detail="No items selected")
+
+    local_disc = get_discovery()
+
+    # single item Save As
+    if req.mode == "download" and len(req.items) == 1:
+        item = req.items[0]
+        mid = str(item.get("machine_id") or "local")
+        if mid != "local":
+            return api_remote_download(RemoteDownloadRequest(peer_id=mid, items=[item], mode="download"))
+        res = api_save_as(SaveAsRequest(screenshot_id=str(item["id"])))
+        return {
+            "saved": 1 if res.get("saved") else 0,
+            "cancelled": bool(res.get("cancelled")),
+            "path": res.get("path"),
+            "errors": [],
+        }
+
+    if req.destination_dir:
+        dest_dir = Path(req.destination_dir).expanduser()
+    else:
+        downloads = Path.home() / "Downloads"
+        initial = str(downloads) if downloads.is_dir() else str(Path.home())
+        picked = pick_folder_dialog(initial)
+        if not picked:
+            return {"saved": 0, "cancelled": True, "path": None, "errors": []}
+        dest_dir = Path(picked).expanduser()
+
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    saved = 0
+    skipped = 0
+    errors: list[str] = []
+
+    for item in req.items:
+        mid = str(item.get("machine_id") or "local")
+        fname = str(item.get("filename") or f"{item.get('id', 'file')}.jpg")
+        try:
+            if req.organize_by_game:
+                gname = str(item.get("game_name") or "Steam").replace("/", "-").replace("\\", "-").strip() or "Steam"
+                target_dir = dest_dir / gname
+                target_dir.mkdir(parents=True, exist_ok=True)
+            else:
+                target_dir = dest_dir
+            dst = target_dir / fname
+
+            if mid == "local":
+                shot = local_disc.screenshots_by_id.get(str(item["id"]))
+                if not shot:
+                    continue
+                if shot.media_type == "video":
+                    if req.skip_duplicates and dst.is_file() and dst.stat().st_size > 0:
+                        skipped += 1
+                        continue
+                    export_steam_clip_to_mp4(Path(shot.clip_video_dir or ""), dst)
+                else:
+                    src = Path(shot.path)
+                    if req.skip_duplicates and dst.is_file() and dst.stat().st_size == src.stat().st_size:
+                        skipped += 1
+                        continue
+                    shutil.copy2(src, dst)
+                saved += 1
+            else:
+                peer = _find_peer(mid)
+                if req.skip_duplicates and dst.is_file() and dst.stat().st_size > 0:
+                    skipped += 1
+                    continue
+                kind = "video" if item.get("media_type") == "video" else "image"
+                timeout = 120.0 if kind == "video" else 30.0
+                with _remote_request(peer, f"/api/screenshots/{urllib.parse.quote(str(item['id']))}/{kind}", timeout=timeout) as resp:
+                    with dst.open("wb") as out_f:
+                        shutil.copyfileobj(resp, out_f)
+                saved += 1
+        except Exception as exc:
+            errors.append(f"{fname}: {exc}")
+
+    return {"saved": saved, "skipped": skipped, "cancelled": False, "path": str(dest_dir), "errors": errors}

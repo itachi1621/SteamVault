@@ -935,6 +935,63 @@ def pick_save_file_dialog(default_name: str, initial_dir: str | None = None) -> 
         return None
 
 
+def copy_image_to_clipboard(image_path: Path) -> None:
+    """Copy an image file to the OS clipboard on Linux (Wayland/X11) or Windows."""
+    if not image_path.is_file():
+        raise FileNotFoundError(f"Image not found: {image_path}")
+
+    if sys.platform == "win32":
+        ps_path = str(image_path).replace("'", "''")
+        script = (
+            "Add-Type -AssemblyName System.Windows.Forms; "
+            "Add-Type -AssemblyName System.Drawing; "
+            f"$img = [System.Drawing.Image]::FromFile('{ps_path}'); "
+            "[System.Windows.Forms.Clipboard]::SetImage($img); "
+            "$img.Dispose()"
+        )
+        proc = subprocess.run(["powershell", "-NoProfile", "-STA", "-Command", script], capture_output=True, text=True)
+        if proc.returncode != 0:
+            raise RuntimeError(proc.stderr.strip() or "Failed to copy image to Windows clipboard")
+        return
+
+    if sys.platform == "darwin":
+        script = f'set the clipboard to (read (POSIX file "{image_path}") as JPEG picture)'
+        proc = subprocess.run(["osascript", "-e", script], capture_output=True, text=True)
+        if proc.returncode != 0:
+            raise RuntimeError(proc.stderr.strip() or "Failed to copy image to macOS clipboard")
+        return
+
+    # Linux: prefer GTK clipboard (works on both Wayland and X11 without extra tools),
+    # then fall back to wl-copy / xclip
+    clean_env = _clean_subprocess_env()
+    mime = "image/png" if image_path.suffix.lower() == ".png" else "image/jpeg"
+
+    if os.environ.get("WAYLAND_DISPLAY") and shutil.which("wl-copy"):
+        with image_path.open("rb") as f:
+            proc = subprocess.run(["wl-copy", "--type", mime], stdin=f, env=clean_env)
+        if proc.returncode == 0:
+            return
+
+    if shutil.which("xclip"):
+        proc = subprocess.run(
+            ["xclip", "-selection", "clipboard", "-t", mime, "-i", str(image_path)],
+            env=clean_env,
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode == 0:
+            return
+
+    # last resort: try wl-copy even if WAYLAND_DISPLAY wasn't set
+    if shutil.which("wl-copy"):
+        with image_path.open("rb") as f:
+            proc = subprocess.run(["wl-copy", "--type", mime], stdin=f, env=clean_env)
+        if proc.returncode == 0:
+            return
+
+    raise RuntimeError("No clipboard utility found. Install 'wl-clipboard' (Wayland) or 'xclip' (X11).")
+
+
 def reveal_in_file_manager(target_path: str) -> None:
     """Open a file or directory in the OS file manager (Linux or Windows)."""
     path = Path(target_path).expanduser()

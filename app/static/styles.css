@@ -1188,6 +1188,83 @@ html, body {
   flex-shrink: 0;
 }
 
+.toolbar-select {
+  background: rgba(10, 14, 23, 0.75);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text-secondary);
+  padding: 5px 9px;
+  font-size: 12px;
+  font-weight: 600;
+  outline: none;
+  cursor: pointer;
+}
+.toolbar-select:focus {
+  border-color: var(--accent);
+}
+
+.machine-badge {
+  position: absolute;
+  bottom: 8px;
+  left: 8px;
+  background: rgba(14, 165, 233, 0.88);
+  backdrop-filter: blur(6px);
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 10px;
+  font-weight: 700;
+  color: #fff;
+  max-width: 55%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Context Menu */
+.context-menu {
+  position: fixed;
+  z-index: 250;
+  min-width: 210px;
+  background: rgba(15, 23, 42, 0.97);
+  backdrop-filter: blur(14px);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.65);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ctx-item {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: none;
+  color: var(--text-primary);
+  padding: 8px 11px;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s;
+}
+.ctx-item:hover {
+  background: rgba(56, 189, 248, 0.18);
+  color: #fff;
+}
+.ctx-item.ctx-danger {
+  color: #fca5a5;
+}
+.ctx-item.ctx-danger:hover {
+  background: rgba(239, 68, 68, 0.22);
+  color: #fff;
+}
+.ctx-sep {
+  height: 1px;
+  background: var(--border);
+  margin: 4px 6px;
+}
+
 /* Toasts */
 .toast-container {
   position: fixed;

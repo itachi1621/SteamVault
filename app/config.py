@@ -46,6 +46,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "export_skip_duplicates": True,
     "remote_sharing_enabled": False,
     "remote_port": 8766,
+    "remote_require_pin": False,
     "remote_pin": "",
     "device_name": socket.gethostname() or "SteamVault",
     "remote_peers": [],
