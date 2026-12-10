@@ -16,6 +16,8 @@ from pathlib import Path
 
 import uvicorn
 
+from app.config import ensure_remote_pin, load_config
+from app.remote_service import LanDiscoveryResponder, remote_manager
 from app.server import app as fastapi_app
 
 
@@ -98,7 +100,28 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8765, help="Preferred port (default: 8765)")
     parser.add_argument("--no-browser", action="store_true", help="Headless server mode (no window)")
     parser.add_argument("--browser", action="store_true", help="Open in web browser instead of native app window")
+    parser.add_argument("--share-only", action="store_true", help="Run LAN sharing background service only (no GUI)")
     args = parser.parse_args()
+
+    # headless LAN sharing daemon mode (used by systemd user service / Windows startup)
+    if args.share_only:
+        cfg = load_config()
+        ensure_remote_pin(cfg)
+        share_port = int(args.port if args.port != 8765 else cfg.get("remote_port", 8766))
+        responder = LanDiscoveryResponder(
+            lambda: {
+                "device_name": cfg.get("device_name") or socket.gethostname() or "SteamVault",
+                "port": share_port,
+                "platform": sys.platform,
+            }
+        )
+        responder.start()
+        print(f"SteamVault sharing service listening on 0.0.0.0:{share_port}")
+        try:
+            uvicorn.run(fastapi_app, host="0.0.0.0", port=share_port, log_level="warning")
+        finally:
+            responder.stop()
+        return
 
     port = find_open_port(args.host, args.port)
     url = f"http://{args.host}:{port}"
@@ -121,6 +144,13 @@ def main() -> None:
     server_thread.start()
 
     wait_for_server(args.host, port)
+
+    # resume in-app LAN sharing if it was left enabled
+    if load_config().get("remote_sharing_enabled"):
+        try:
+            remote_manager.start_in_app(fastapi_app)
+        except Exception:
+            pass
 
     try:
         if sys.platform != "win32" and sys.platform != "darwin":
@@ -159,6 +189,7 @@ def main() -> None:
         except KeyboardInterrupt:
             pass
     finally:
+        remote_manager.stop_in_app(persist=False)
         server.should_exit = True
         server_thread.join(timeout=2.0)
 

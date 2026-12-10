@@ -92,3 +92,20 @@ def test_drive_credentials_validation():
     )
     assert r.status_code == 400
     assert "installed" in r.json()["detail"]
+
+
+def test_remote_sharing_status_and_pin_guard():
+    client = TestClient(server.app)
+    status = client.get("/api/remote/status")
+    assert status.status_code == 200
+    pin = status.json()["pin"]
+    assert len(pin) >= 6
+
+    # missing or wrong PIN is rejected
+    assert client.get("/api/share/ping").status_code == 401
+    assert client.get("/api/share/ping", headers={"X-SteamVault-Pin": "000000"}).status_code == 401
+
+    # valid PIN succeeds
+    ok = client.get("/api/share/ping", headers={"X-SteamVault-Pin": pin})
+    assert ok.status_code == 200
+    assert ok.json()["ok"] is True

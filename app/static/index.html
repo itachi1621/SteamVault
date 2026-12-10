@@ -25,6 +25,21 @@
         </button>
       </div>
 
+      <div class="device-bar">
+        <select id="device-switcher" aria-label="Active device">
+          <option value="">This Device (Local)</option>
+        </select>
+        <button id="btn-open-network" class="icon-btn network-btn" title="Network &amp; Remote Sharing" aria-label="Network and Remote Sharing">
+          <span class="net-dot" id="network-status-dot"></span>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M5 12.55a11 11 0 0 1 14.08 0" />
+            <path d="M1.42 9a16 16 0 0 1 21.16 0" />
+            <path d="M8.53 16.11a6 6 0 0 1 6.95 0" />
+            <circle cx="12" cy="20" r="1" />
+          </svg>
+        </button>
+      </div>
+
       <div class="stats-strip" id="stats-strip">
         <div class="stat-pill"><strong id="stat-games">0</strong><span>Games</span></div>
         <div class="stat-pill"><strong id="stat-shots">0</strong><span>Shots</span></div>
@@ -333,6 +348,87 @@
         <button class="btn btn-ghost modal-close" data-close="export-modal">Cancel</button>
         <button id="btn-save-export-default" class="btn btn-secondary">Save as Default</button>
         <button id="btn-confirm-export" class="btn btn-primary">Copy Now</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Network & Remote Sharing Modal -->
+  <div class="modal-backdrop hidden" id="network-modal">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Network &amp; Remote Sharing</h3>
+        <button class="icon-btn modal-close" data-close="network-modal">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="drive-status-card">
+          <span class="status-dot" id="modal-net-dot"></span>
+          <div style="flex:1;min-width:0;">
+            <strong id="modal-net-title">Remote Sharing Disabled</strong>
+            <p id="modal-net-desc" class="muted small">Enable to browse and download screenshots/videos from another PC or Steam Deck on your network.</p>
+          </div>
+        </div>
+
+        <div class="setup-section">
+          <h4>1. Share This Device (Host)</h4>
+          <label class="checkbox-row" style="margin-bottom:8px;">
+            <input type="checkbox" id="net-enable-sharing" />
+            <span><strong>Enable LAN Sharing</strong> (read-only access protected by PIN)</span>
+          </label>
+          <label class="checkbox-row" id="net-os-service-row">
+            <input type="checkbox" id="net-enable-os-service" />
+            <span><strong>Run as background service</strong> (stays online even when SteamVault is closed, ideal for Steam Deck)</span>
+          </label>
+
+          <div class="net-creds-box" id="net-host-details" style="margin-top:12px;">
+            <div class="form-row-2">
+              <div class="form-group">
+                <label for="net-device-name">Device Name</label>
+                <input id="net-device-name" type="text" placeholder="Steam Deck" />
+              </div>
+              <div class="form-group">
+                <label for="net-port-input">Port</label>
+                <input id="net-port-input" type="number" min="1024" max="65535" value="8766" />
+              </div>
+            </div>
+            <div class="form-group">
+              <label for="net-pin-input">Access PIN</label>
+              <div class="input-with-btn">
+                <input id="net-pin-input" type="text" />
+                <button id="btn-regen-pin" class="btn btn-secondary btn-sm" type="button">New PIN</button>
+                <button id="btn-save-net-config" class="btn btn-primary btn-sm" type="button">Save</button>
+              </div>
+            </div>
+            <div id="net-urls-list" class="chip-list"></div>
+          </div>
+        </div>
+
+        <div class="setup-section">
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+            <h4 style="margin:0;">2. Connect to Another Device</h4>
+            <button id="btn-scan-lan" class="btn btn-secondary btn-sm" type="button">Scan Local Network</button>
+          </div>
+          <div id="lan-discovered-list" class="preset-grid" style="margin-bottom:10px;"></div>
+
+          <div class="form-row-2">
+            <div class="form-group">
+              <label for="peer-url-input">Device Address</label>
+              <input id="peer-url-input" type="text" placeholder="http://192.168.1.50:8766" />
+            </div>
+            <div class="form-group">
+              <label for="peer-pin-input">Access PIN</label>
+              <input id="peer-pin-input" type="text" placeholder="6-digit PIN" />
+            </div>
+          </div>
+          <div class="input-with-btn" style="margin-bottom:12px;">
+            <input id="peer-name-input" type="text" placeholder="Label (optional, e.g. Steam Deck)" />
+            <button id="btn-add-peer" class="btn btn-primary btn-sm" type="button">Connect &amp; Save</button>
+          </div>
+
+          <div id="saved-peers-list" class="preset-grid"></div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-primary modal-close" data-close="network-modal">Done</button>
       </div>
     </div>
   </div>

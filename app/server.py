@@ -2,20 +2,33 @@
 
 from __future__ import annotations
 
+import json
+import re
+import secrets
 import shutil
 import sys
 import threading
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import __version__
-from .config import load_config, save_config
+from .config import ensure_remote_pin, load_config, save_config
 from .drive_service import drive_service
+from .remote_service import (
+    disable_os_background_service,
+    enable_os_background_service,
+    remote_manager,
+    scan_lan_peers,
+)
 from .steam_discovery import (
     DiscoveryResult,
     detect_export_presets,
@@ -39,6 +52,33 @@ STATIC_DIR = _resolve_static_dir()
 
 app = FastAPI(title="Steam Screenshot Manager", version=__version__)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+# remote LAN clients are restricted to read-only browsing and media streaming
+_REMOTE_ALLOWED_PATTERNS = [
+    re.compile(r"^/api/share/ping$"),
+    re.compile(r"^/api/discovery$"),
+    re.compile(r"^/api/games/[^/]+/(screenshots|header)$"),
+    re.compile(r"^/api/screenshots/[^/]+/(thumb|image|video)$"),
+]
+
+
+@app.middleware("http")
+async def remote_pin_guard(request: Request, call_next: Any) -> Any:
+    client_host = request.client.host if request.client else ""
+    is_loopback = client_host in ("127.0.0.1", "::1", "localhost", "testclient", "")
+    path = request.url.path
+
+    # allow local desktop UI freely; enforce PIN and read-only scope for LAN requests
+    if not is_loopback or path == "/api/share/ping":
+        if not any(pat.match(path) for pat in _REMOTE_ALLOWED_PATTERNS):
+            return JSONResponse({"detail": "Endpoint not allowed over remote connection"}, status_code=403)
+        cfg = load_config()
+        expected_pin = ensure_remote_pin(cfg)
+        provided_pin = (request.headers.get("X-SteamVault-Pin") or request.query_params.get("pin") or "").strip()
+        if not provided_pin or not secrets.compare_digest(provided_pin, expected_pin):
+            return JSONResponse({"detail": "Invalid or missing SteamVault PIN"}, status_code=401)
+
+    return await call_next(request)
 
 _state_lock = threading.Lock()
 _cached_discovery: DiscoveryResult | None = None
@@ -102,6 +142,32 @@ class DriveUploadRequest(BaseModel):
     game_id: str | None = None
     root_folder: str | None = None
     skip_duplicates: bool = True
+
+
+class RemoteToggleRequest(BaseModel):
+    enabled: bool
+    os_service: bool | None = None
+
+
+class RemoteConfigRequest(BaseModel):
+    device_name: str | None = None
+    remote_port: int | None = None
+    remote_pin: str | None = None
+    regenerate_pin: bool = False
+
+
+class RemotePeerRequest(BaseModel):
+    name: str | None = None
+    url: str
+    pin: str
+
+
+class RemoteDownloadRequest(BaseModel):
+    peer_id: str
+    items: list[dict[str, Any]]  # [{id, filename, media_type, game_name}]
+    destination_dir: str | None = None
+    organize_by_game: bool = False
+    mode: str = "download"  # "download" | "export"
 
 
 @app.get("/")
@@ -517,3 +583,283 @@ def api_drive_job(job_id: str) -> dict[str, Any]:
     if not job:
         raise HTTPException(status_code=404, detail="Upload job not found")
     return job.to_dict()
+
+
+# --- Remote LAN Sharing & Peer Access ---
+
+
+def _find_peer(peer_id: str) -> dict[str, Any]:
+    cfg = load_config()
+    for peer in cfg.get("remote_peers", []):
+        if peer.get("id") == peer_id:
+            return peer
+    raise HTTPException(status_code=404, detail="Remote device not found")
+
+
+def _remote_request(peer: dict[str, Any], path: str, timeout: float = 15.0, extra_headers: dict[str, str] | None = None) -> Any:
+    base = str(peer["url"]).rstrip("/")
+    url = f"{base}{path}"
+    headers = {"X-SteamVault-Pin": str(peer.get("pin", ""))}
+    if extra_headers:
+        headers.update(extra_headers)
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        return urllib.request.urlopen(req, timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        detail = f"Remote error ({exc.code})"
+        try:
+            body = json.loads(exc.read().decode("utf-8", errors="ignore"))
+            if isinstance(body, dict) and body.get("detail"):
+                detail = str(body["detail"])
+        except Exception:
+            pass
+        raise HTTPException(status_code=exc.code, detail=detail) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Could not reach remote device: {exc}") from exc
+
+
+@app.get("/api/share/ping")
+def api_share_ping() -> dict[str, Any]:
+    cfg = load_config()
+    return {
+        "ok": True,
+        "device_name": cfg.get("device_name") or "SteamVault",
+        "version": __version__,
+    }
+
+
+@app.get("/api/remote/status")
+def api_remote_status() -> dict[str, Any]:
+    return remote_manager.get_status()
+
+
+@app.post("/api/remote/toggle")
+def api_remote_toggle(req: RemoteToggleRequest) -> dict[str, Any]:
+    cfg = load_config()
+    port = int(cfg.get("remote_port", 8766))
+    try:
+        if req.os_service is True:
+            # stop in-app listener first so the OS service can bind the port cleanly
+            remote_manager.stop_in_app(persist=False)
+            enable_os_background_service(port)
+            cfg["remote_sharing_enabled"] = True
+            save_config(cfg)
+            return remote_manager.get_status()
+        if req.os_service is False:
+            disable_os_background_service(port)
+            if not req.enabled:
+                return remote_manager.stop_in_app(persist=True)
+            return remote_manager.start_in_app(app)
+
+        if req.enabled:
+            return remote_manager.start_in_app(app)
+        # turning sharing off stops both the in-app listener and any OS background service
+        disable_os_background_service(port)
+        return remote_manager.stop_in_app(persist=True)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.post("/api/remote/config")
+def api_remote_config(req: RemoteConfigRequest) -> dict[str, Any]:
+    cfg = load_config()
+    was_running = remote_manager.get_status()["in_app_running"]
+    os_active = remote_manager.get_status()["os_service"].get("active", False)
+    port_changed = False
+
+    if req.device_name is not None and req.device_name.strip():
+        cfg["device_name"] = req.device_name.strip()
+    if req.remote_port is not None and 1024 <= req.remote_port <= 65535:
+        if int(cfg.get("remote_port", 8766)) != req.remote_port:
+            cfg["remote_port"] = req.remote_port
+            port_changed = True
+    if req.regenerate_pin:
+        cfg["remote_pin"] = f"{secrets.randbelow(900000) + 100000}"
+    elif req.remote_pin is not None and req.remote_pin.strip():
+        cfg["remote_pin"] = req.remote_pin.strip()
+
+    save_config(cfg)
+
+    if port_changed and os_active:
+        disable_os_background_service(int(cfg["remote_port"]))
+        enable_os_background_service(int(cfg["remote_port"]))
+    elif port_changed and was_running:
+        remote_manager.stop_in_app(persist=False)
+        remote_manager.start_in_app(app)
+
+    return remote_manager.get_status()
+
+
+@app.get("/api/remote/scan")
+def api_remote_scan() -> dict[str, Any]:
+    return {"discovered": scan_lan_peers()}
+
+
+@app.post("/api/remote/peers")
+def api_remote_add_peer(req: RemotePeerRequest) -> dict[str, Any]:
+    raw_url = req.url.strip().rstrip("/")
+    if not raw_url.startswith(("http://", "https://")):
+        raw_url = f"http://{raw_url}"
+    pin = req.pin.strip()
+    if not pin:
+        raise HTTPException(status_code=400, detail="PIN is required")
+
+    # verify connectivity and PIN before saving
+    test_peer = {"url": raw_url, "pin": pin}
+    with _remote_request(test_peer, "/api/share/ping", timeout=5.0) as resp:
+        info = json.loads(resp.read().decode("utf-8", errors="replace"))
+
+    device_name = (req.name or "").strip() or str(info.get("device_name") or raw_url)
+    cfg = load_config()
+    peers: list[dict[str, Any]] = list(cfg.get("remote_peers", []))
+
+    existing = next((p for p in peers if p.get("url") == raw_url), None)
+    if existing:
+        existing["name"] = device_name
+        existing["pin"] = pin
+        peer_entry = existing
+    else:
+        peer_entry = {
+            "id": uuid.uuid4().hex[:10],
+            "name": device_name,
+            "url": raw_url,
+            "pin": pin,
+        }
+        peers.append(peer_entry)
+
+    cfg["remote_peers"] = peers
+    save_config(cfg)
+    return {"peer": peer_entry, "peers": peers}
+
+
+@app.delete("/api/remote/peers/{peer_id}")
+def api_remote_delete_peer(peer_id: str) -> dict[str, Any]:
+    cfg = load_config()
+    peers = [p for p in cfg.get("remote_peers", []) if p.get("id") != peer_id]
+    cfg["remote_peers"] = peers
+    save_config(cfg)
+    return {"peers": peers}
+
+
+@app.get("/api/remote/peers/{peer_id}/discovery")
+def api_remote_peer_discovery(peer_id: str, refresh: bool = Query(default=False)) -> dict[str, Any]:
+    peer = _find_peer(peer_id)
+    qs = "?refresh=true" if refresh else ""
+    with _remote_request(peer, f"/api/discovery{qs}", timeout=20.0) as resp:
+        return json.loads(resp.read().decode("utf-8", errors="replace"))
+
+
+@app.get("/api/remote/peers/{peer_id}/games/{game_id}/screenshots")
+def api_remote_peer_game_shots(
+    peer_id: str,
+    game_id: str,
+    account_id: str | None = Query(default=None),
+) -> dict[str, Any]:
+    peer = _find_peer(peer_id)
+    qs = f"?account_id={urllib.parse.quote(account_id)}" if account_id else ""
+    with _remote_request(peer, f"/api/games/{urllib.parse.quote(game_id)}/screenshots{qs}", timeout=20.0) as resp:
+        return json.loads(resp.read().decode("utf-8", errors="replace"))
+
+
+@app.get("/api/remote/peers/{peer_id}/games/{game_id}/header")
+def api_remote_peer_header(peer_id: str, game_id: str) -> StreamingResponse:
+    peer = _find_peer(peer_id)
+    resp = _remote_request(peer, f"/api/games/{urllib.parse.quote(game_id)}/header", timeout=15.0)
+    ctype = resp.headers.get("Content-Type", "image/jpeg")
+
+    def _gen() -> Any:
+        with resp:
+            while True:
+                chunk = resp.read(65536)
+                if not chunk:
+                    break
+                yield chunk
+
+    return StreamingResponse(_gen(), media_type=ctype)
+
+
+@app.get("/api/remote/peers/{peer_id}/screenshots/{shot_id}/{kind}")
+def api_remote_peer_media(peer_id: str, shot_id: str, kind: str, request: Request) -> StreamingResponse:
+    if kind not in ("thumb", "image", "video"):
+        raise HTTPException(status_code=400, detail="Invalid media kind")
+    peer = _find_peer(peer_id)
+    extra: dict[str, str] = {}
+    if "range" in request.headers:
+        extra["Range"] = request.headers["range"]
+    # videos may need a few seconds for first-time ffmpeg muxing on the remote device
+    timeout = 90.0 if kind == "video" else 20.0
+    resp = _remote_request(peer, f"/api/screenshots/{urllib.parse.quote(shot_id)}/{kind}", timeout=timeout, extra_headers=extra)
+    ctype = resp.headers.get("Content-Type", "application/octet-stream")
+    out_headers: dict[str, str] = {}
+    for h in ("Content-Length", "Content-Range", "Accept-Ranges"):
+        val = resp.headers.get(h)
+        if val:
+            out_headers[h] = val
+
+    def _gen() -> Any:
+        with resp:
+            while True:
+                chunk = resp.read(65536)
+                if not chunk:
+                    break
+                yield chunk
+
+    return StreamingResponse(_gen(), status_code=resp.status, media_type=ctype, headers=out_headers)
+
+
+@app.post("/api/remote/download")
+def api_remote_download(req: RemoteDownloadRequest) -> dict[str, Any]:
+    """Download or copy selected photos/videos from a remote SteamVault device to this machine."""
+    if not req.items:
+        raise HTTPException(status_code=400, detail="No remote items selected")
+    peer = _find_peer(req.peer_id)
+
+    if req.mode == "download" and len(req.items) == 1:
+        item = req.items[0]
+        fname = str(item.get("filename") or "screenshot.jpg")
+        dest_str = pick_save_file_dialog(fname)
+        if not dest_str:
+            return {"saved": 0, "cancelled": True, "path": None, "errors": []}
+        dest = Path(dest_str).expanduser()
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        kind = "video" if item.get("media_type") == "video" else "image"
+        timeout = 120.0 if kind == "video" else 30.0
+        with _remote_request(peer, f"/api/screenshots/{urllib.parse.quote(str(item['id']))}/{kind}", timeout=timeout) as resp:
+            with dest.open("wb") as out_f:
+                shutil.copyfileobj(resp, out_f)
+        return {"saved": 1, "cancelled": False, "path": str(dest), "errors": []}
+
+    if req.destination_dir:
+        dest_dir = Path(req.destination_dir).expanduser()
+    else:
+        downloads = Path.home() / "Downloads"
+        initial = str(downloads) if downloads.is_dir() else str(Path.home())
+        picked = pick_folder_dialog(initial)
+        if not picked:
+            return {"saved": 0, "cancelled": True, "path": None, "errors": []}
+        dest_dir = Path(picked).expanduser()
+
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    saved = 0
+    errors: list[str] = []
+
+    for item in req.items:
+        fname = str(item.get("filename") or f"{item.get('id', 'file')}.jpg")
+        try:
+            if req.organize_by_game:
+                gname = str(item.get("game_name") or "Steam").replace("/", "-").replace("\\", "-").strip() or "Steam"
+                target_dir = dest_dir / gname
+                target_dir.mkdir(parents=True, exist_ok=True)
+            else:
+                target_dir = dest_dir
+            dst = target_dir / fname
+            kind = "video" if item.get("media_type") == "video" else "image"
+            timeout = 120.0 if kind == "video" else 30.0
+            with _remote_request(peer, f"/api/screenshots/{urllib.parse.quote(str(item['id']))}/{kind}", timeout=timeout) as resp:
+                with dst.open("wb") as out_f:
+                    shutil.copyfileobj(resp, out_f)
+            saved += 1
+        except Exception as exc:
+            errors.append(f"{fname}: {exc}")
+
+    return {"saved": saved, "cancelled": False, "path": str(dest_dir), "errors": errors}

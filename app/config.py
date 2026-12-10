@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
+import socket
 import sys
 from pathlib import Path
 from typing import Any
@@ -42,7 +44,23 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "export_dir": os.environ.get("STEAMVAULT_EXPORT_DIR") or str(Path.home() / "Pictures" / "Steam Screenshots"),
     "export_organize_by_game": True,
     "export_skip_duplicates": True,
+    "remote_sharing_enabled": False,
+    "remote_port": 8766,
+    "remote_pin": "",
+    "device_name": socket.gethostname() or "SteamVault",
+    "remote_peers": [],
 }
+
+
+def ensure_remote_pin(cfg: dict[str, Any]) -> str:
+    """Return existing 6-digit sharing PIN or generate and persist a new one."""
+    pin = str(cfg.get("remote_pin", "")).strip()
+    if pin:
+        return pin
+    pin = f"{secrets.randbelow(900000) + 100000}"
+    cfg["remote_pin"] = pin
+    save_config(cfg)
+    return pin
 
 
 def ensure_data_dir() -> Path:

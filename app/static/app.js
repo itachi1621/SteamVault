@@ -17,6 +17,8 @@ const state = {
   mediaFilter: "all",
   exportPayload: null,
   lastExportDest: null,
+  activePeerId: "",
+  remoteStatus: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -97,9 +99,13 @@ async function api(path, options = {}) {
   return data;
 }
 
+function apiBase() {
+  return state.activePeerId ? `/api/remote/peers/${encodeURIComponent(state.activePeerId)}` : "/api";
+}
+
 function getGameHeaderUrl(game) {
   if (game.has_local_header) {
-    return `/api/games/${encodeURIComponent(game.game_id)}/header`;
+    return `${apiBase()}/games/${encodeURIComponent(game.game_id)}/header`;
   }
   return game.cdn_header_url || null;
 }
@@ -110,14 +116,18 @@ async function loadDiscovery(refresh = false) {
   const btn = $("btn-refresh");
   btn.classList.add("spinning");
   try {
-    const data = await api(`/api/discovery${refresh ? "?refresh=true" : ""}`);
+    const data = await api(`${apiBase()}/discovery${refresh ? "?refresh=true" : ""}`);
     state.discovery = data;
 
     $("stat-games").textContent = data.total_games;
     $("stat-shots").textContent = data.total_screenshots;
     $("stat-size").textContent = formatBytes(data.total_size_bytes);
-    $("hero-platform").textContent = data.platform || "Local";
+    const activePeer = getActivePeer();
+    $("hero-platform").textContent = activePeer
+      ? `Remote: ${activePeer.name}`
+      : (data.platform || "Local");
 
+    updateRemoteModeControls();
     populateAccountFilter(data.accounts || []);
     renderGameList();
 
@@ -253,7 +263,7 @@ async function selectGame(gameId) {
 
   try {
     const qs = state.accountFilter ? `?account_id=${encodeURIComponent(state.accountFilter)}` : "";
-    const data = await api(`/api/games/${encodeURIComponent(gameId)}/screenshots${qs}`);
+    const data = await api(`${apiBase()}/games/${encodeURIComponent(gameId)}/screenshots${qs}`);
     state.screenshots = data.screenshots || [];
     renderHero(data.game);
     renderGallery();
@@ -332,7 +342,7 @@ function renderGallery() {
     card.innerHTML = `
       <div class="shot-media">
         <div class="shot-check" title="Select item">✓</div>
-        <img src="/api/screenshots/${encodeURIComponent(shot.id)}/thumb" alt="${shot.filename}" loading="lazy" />
+        <img src="${apiBase()}/screenshots/${encodeURIComponent(shot.id)}/thumb" alt="${shot.filename}" loading="lazy" />
         ${isVideo ? `<div class="video-play-overlay"><div class="video-play-circle">▶</div></div>` : ""}
         ${isVideo ? `<span class="video-badge">VIDEO${durText ? ` · ${durText}` : ""}</span>` : ""}
         ${resText ? `<span class="shot-res">${resText}</span>` : ""}
@@ -411,14 +421,14 @@ function openLightbox(index) {
     imgEl.classList.add("hidden");
     imgEl.src = "";
     vidEl.classList.remove("hidden");
-    vidEl.src = `/api/screenshots/${encodeURIComponent(shot.id)}/video`;
+    vidEl.src = `${apiBase()}/screenshots/${encodeURIComponent(shot.id)}/video`;
     vidEl.play().catch(() => {});
   } else {
     vidEl.pause();
     vidEl.src = "";
     vidEl.classList.add("hidden");
     imgEl.classList.remove("hidden");
-    imgEl.src = `/api/screenshots/${encodeURIComponent(shot.id)}/image`;
+    imgEl.src = `${apiBase()}/screenshots/${encodeURIComponent(shot.id)}/image`;
   }
 
   $("lightbox-filename").textContent = shot.filename;
@@ -665,16 +675,35 @@ async function runLocalExport(payload) {
       }),
     });
 
-    const res = await api("/api/screenshots/export", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        ...payload,
-        destination_dir: dest,
-        organize_by_game: organize,
-        skip_duplicates: skipDups,
-      }),
-    });
+    let res;
+    if (state.activePeerId) {
+      const items = payload.game_id
+        ? state.screenshots
+        : state.screenshots.filter((s) => (payload.screenshot_ids || []).includes(s.id));
+      res = await api("/api/remote/download", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          peer_id: state.activePeerId,
+          items,
+          destination_dir: dest,
+          organize_by_game: organize,
+          mode: "export",
+        }),
+      });
+      res = { copied: res.saved, skipped: 0, total: items.length, destination: res.path || dest };
+    } else {
+      res = await api("/api/screenshots/export", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...payload,
+          destination_dir: dest,
+          organize_by_game: organize,
+          skip_duplicates: skipDups,
+        }),
+      });
+    }
     closeModal("export-modal");
     state.lastExportDest = res.destination;
 
@@ -691,6 +720,134 @@ async function runLocalExport(payload) {
   } catch (err) {
     toast(err.message, "error");
   }
+}
+
+// network sharing and remote devices
+
+function getActivePeer() {
+  if (!state.activePeerId || !state.remoteStatus) return null;
+  return (state.remoteStatus.peers || []).find((p) => p.id === state.activePeerId) || null;
+}
+
+function updateRemoteModeControls() {
+  const isRemote = Boolean(state.activePeerId);
+  $("btn-open-folder").classList.toggle("hidden", isRemote);
+  $("btn-upload-game").classList.toggle("hidden", isRemote);
+  $("btn-upload-selected").classList.toggle("hidden", isRemote);
+  $("btn-delete-selected").classList.toggle("hidden", isRemote);
+  $("lightbox-reveal").classList.toggle("hidden", isRemote);
+  $("lightbox-upload").classList.toggle("hidden", isRemote);
+  $("lightbox-delete").classList.toggle("hidden", isRemote);
+}
+
+function populateDeviceSwitcher(peers) {
+  const sel = $("device-switcher");
+  const current = state.activePeerId;
+  sel.innerHTML = `<option value="">This Device (Local)</option>`;
+  (peers || []).forEach((p) => {
+    const opt = document.createElement("option");
+    opt.value = p.id;
+    opt.textContent = `Remote: ${p.name}`;
+    sel.appendChild(opt);
+  });
+  sel.value = (peers || []).some((p) => p.id === current) ? current : "";
+  if (sel.value !== current) state.activePeerId = "";
+}
+
+async function refreshRemoteStatus() {
+  try {
+    const st = await api("/api/remote/status");
+    state.remoteStatus = st;
+    populateDeviceSwitcher(st.peers || []);
+
+    const dot = $("network-status-dot");
+    dot.classList.toggle("online", Boolean(st.enabled));
+
+    const mDot = $("modal-net-dot");
+    mDot.className = "status-dot" + (st.enabled ? " connected" : "");
+    $("net-enable-sharing").checked = Boolean(st.enabled);
+    $("net-enable-os-service").checked = Boolean(st.os_service && st.os_service.active);
+    $("net-os-service-row").classList.toggle("hidden", !(st.os_service && st.os_service.supported));
+
+    $("net-device-name").value = st.device_name || "";
+    $("net-port-input").value = st.port || 8766;
+    $("net-pin-input").value = st.pin || "";
+
+    if (st.os_service && st.os_service.active) {
+      $("modal-net-title").textContent = "Background Service Active";
+      $("modal-net-desc").textContent = "This device stays reachable on your LAN even when SteamVault is closed.";
+    } else if (st.enabled) {
+      $("modal-net-title").textContent = "LAN Sharing Active (In-App)";
+      $("modal-net-desc").textContent = "Other SteamVault instances on your Wi-Fi/LAN can browse and download while this window is open.";
+    } else {
+      $("modal-net-title").textContent = "Remote Sharing Disabled";
+      $("modal-net-desc").textContent = "Enable to browse and download screenshots/videos from another PC or Steam Deck on your network.";
+    }
+
+    const urlsEl = $("net-urls-list");
+    urlsEl.innerHTML = "";
+    if (st.urls && st.urls.length) {
+      st.urls.forEach((u) => {
+        const chip = document.createElement("div");
+        chip.className = "info-chip";
+        chip.textContent = `${u}  (PIN: ${st.pin})`;
+        urlsEl.appendChild(chip);
+      });
+    } else {
+      urlsEl.innerHTML = `<div class="info-chip">No LAN IP detected</div>`;
+    }
+
+    renderSavedPeers(st.peers || []);
+    return st;
+  } catch (err) {
+    toast(err.message, "error");
+    return null;
+  }
+}
+
+function renderSavedPeers(peers) {
+  const list = $("saved-peers-list");
+  list.innerHTML = "";
+  if (!peers.length) {
+    list.innerHTML = `<div class="muted small">No remote devices saved yet.</div>`;
+    return;
+  }
+  peers.forEach((p) => {
+    const row = document.createElement("div");
+    row.className = "peer-row";
+    row.innerHTML = `
+      <div class="peer-row-info">
+        <strong></strong>
+        <span></span>
+      </div>
+      <div class="peer-row-actions">
+        <button class="btn btn-secondary btn-sm peer-open" type="button">Browse</button>
+        <button class="btn btn-danger btn-sm peer-del" type="button">Remove</button>
+      </div>
+    `;
+    row.querySelector("strong").textContent = p.name;
+    row.querySelector("span").textContent = p.url;
+    row.querySelector(".peer-open").addEventListener("click", async () => {
+      state.activePeerId = p.id;
+      $("device-switcher").value = p.id;
+      closeModal("network-modal");
+      await loadDiscovery(false);
+    });
+    row.querySelector(".peer-del").addEventListener("click", async () => {
+      try {
+        await api(`/api/remote/peers/${encodeURIComponent(p.id)}`, { method: "DELETE" });
+        if (state.activePeerId === p.id) {
+          state.activePeerId = "";
+          await loadDiscovery(false);
+        }
+        await refreshRemoteStatus();
+        toast("Remote device removed", "info");
+      } catch (err) {
+        toast(err.message, "error");
+      }
+    });
+    list.appendChild(row);
+  });
 }
 
 // modals and settings
@@ -825,11 +982,21 @@ function bindEvents() {
     btn.disabled = true;
     btn.textContent = ids.length === 1 ? "Saving…" : `Saving ${ids.length}…`;
     try {
-      const res = await api("/api/screenshots/download-selected", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ screenshot_ids: ids }),
-      });
+      let res;
+      if (state.activePeerId) {
+        const items = state.screenshots.filter((s) => ids.includes(s.id));
+        res = await api("/api/remote/download", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ peer_id: state.activePeerId, items, mode: "download" }),
+        });
+      } else {
+        res = await api("/api/screenshots/download-selected", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ screenshot_ids: ids }),
+        });
+      }
       if (!res.cancelled && res.saved > 0) {
         toast(
           res.saved === 1
@@ -948,13 +1115,21 @@ function bindEvents() {
     btn.disabled = true;
     btn.textContent = "Saving…";
     try {
-      const res = await api("/api/screenshots/save-as", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ screenshot_id: shot.id }),
-      });
-      if (res.saved) {
-        toast(`Saved to ${res.path}`, "success");
+      let res;
+      if (state.activePeerId) {
+        res = await api("/api/remote/download", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ peer_id: state.activePeerId, items: [shot], mode: "download" }),
+        });
+        if (!res.cancelled && res.saved > 0) toast(`Saved to ${res.path}`, "success");
+      } else {
+        res = await api("/api/screenshots/save-as", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ screenshot_id: shot.id }),
+        });
+        if (res.saved) toast(`Saved to ${res.path}`, "success");
       }
     } catch (err) {
       toast(err.message, "error");
@@ -974,7 +1149,7 @@ function bindEvents() {
       else if (e.key === "ArrowLeft") stepLightbox(-1);
       else if (e.key === "ArrowRight") stepLightbox(1);
     } else if (e.key === "Escape") {
-      ["drive-modal", "settings-modal", "export-modal"].forEach(closeModal);
+      ["drive-modal", "settings-modal", "export-modal", "network-modal"].forEach(closeModal);
     }
   });
 
@@ -982,10 +1157,158 @@ function bindEvents() {
   document.querySelectorAll(".modal-close").forEach((btn) => {
     btn.addEventListener("click", () => closeModal(btn.dataset.close));
   });
-  ["drive-modal", "settings-modal", "export-modal"].forEach((id) => {
+  ["drive-modal", "settings-modal", "export-modal", "network-modal"].forEach((id) => {
     $(id).addEventListener("click", (e) => {
       if (e.target === $(id)) closeModal(id);
     });
+  });
+
+  // Device switcher & Network modal
+  $("device-switcher").addEventListener("change", async (e) => {
+    state.activePeerId = e.target.value;
+    state.selectedGameId = null;
+    await loadDiscovery(false);
+  });
+
+  $("btn-open-network").addEventListener("click", async () => {
+    await refreshRemoteStatus();
+    openModal("network-modal");
+  });
+
+  $("net-enable-sharing").addEventListener("change", async (e) => {
+    const enabled = e.target.checked;
+    try {
+      await api("/api/remote/toggle", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled }),
+      });
+      await refreshRemoteStatus();
+      toast(enabled ? "LAN sharing enabled" : "LAN sharing disabled", "success");
+    } catch (err) {
+      toast(err.message, "error");
+      await refreshRemoteStatus();
+    }
+  });
+
+  $("net-enable-os-service").addEventListener("change", async (e) => {
+    const wantSvc = e.target.checked;
+    try {
+      await api("/api/remote/toggle", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: true, os_service: wantSvc }),
+      });
+      await refreshRemoteStatus();
+      toast(
+        wantSvc ? "Background sharing service installed and started" : "Background sharing service disabled",
+        "success"
+      );
+    } catch (err) {
+      toast(err.message, "error");
+      await refreshRemoteStatus();
+    }
+  });
+
+  $("btn-regen-pin").addEventListener("click", async () => {
+    try {
+      await api("/api/remote/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ regenerate_pin: true }),
+      });
+      await refreshRemoteStatus();
+      toast("Generated new access PIN", "success");
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  });
+
+  $("btn-save-net-config").addEventListener("click", async () => {
+    try {
+      await api("/api/remote/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          device_name: $("net-device-name").value.trim(),
+          remote_port: parseInt($("net-port-input").value, 10) || 8766,
+          remote_pin: $("net-pin-input").value.trim(),
+        }),
+      });
+      await refreshRemoteStatus();
+      toast("Network settings saved", "success");
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  });
+
+  $("btn-scan-lan").addEventListener("click", async () => {
+    const btn = $("btn-scan-lan");
+    btn.disabled = true;
+    btn.textContent = "Scanning…";
+    try {
+      const res = await api("/api/remote/scan");
+      const list = $("lan-discovered-list");
+      list.innerHTML = "";
+      const found = res.discovered || [];
+      if (!found.length) {
+        list.innerHTML = `<div class="muted small">No other SteamVault hosts found on LAN. Make sure sharing is enabled on the other device, or enter its IP manually below.</div>`;
+      } else {
+        found.forEach((d) => {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "preset-btn cloud";
+          b.innerHTML = `<strong></strong><span></span>`;
+          b.querySelector("strong").textContent = d.name;
+          b.querySelector("span").textContent = d.url;
+          b.addEventListener("click", () => {
+            $("peer-url-input").value = d.url;
+            $("peer-name-input").value = d.name;
+            $("peer-pin-input").focus();
+          });
+          list.appendChild(b);
+        });
+      }
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Scan Local Network";
+    }
+  });
+
+  $("btn-add-peer").addEventListener("click", async () => {
+    const url = $("peer-url-input").value.trim();
+    const pin = $("peer-pin-input").value.trim();
+    const name = $("peer-name-input").value.trim();
+    if (!url || !pin) {
+      toast("Enter both the device address and access PIN", "error");
+      return;
+    }
+    const btn = $("btn-add-peer");
+    btn.disabled = true;
+    btn.textContent = "Connecting…";
+    try {
+      const res = await api("/api/remote/peers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url, pin, name: name || null }),
+      });
+      $("peer-url-input").value = "";
+      $("peer-pin-input").value = "";
+      $("peer-name-input").value = "";
+      await refreshRemoteStatus();
+      state.activePeerId = res.peer.id;
+      $("device-switcher").value = res.peer.id;
+      closeModal("network-modal");
+      await loadDiscovery(false);
+      toast(`Connected to ${res.peer.name}`, "success");
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Connect & Save";
+    }
   });
 
   // Drive modal
@@ -1085,5 +1408,5 @@ function bindEvents() {
 
 document.addEventListener("DOMContentLoaded", async () => {
   bindEvents();
-  await Promise.all([loadDiscovery(false), refreshDriveStatus()]);
+  await Promise.all([refreshRemoteStatus(), loadDiscovery(false), refreshDriveStatus()]);
 });
