@@ -272,6 +272,7 @@ function renderGameList() {
     btn.dataset.gameId = game.game_id;
 
     const headerUrl = getGameHeaderUrl(game);
+    const storeCoverUrl = game.is_shortcut ? null : `/api/games/${encodeURIComponent(game.game_id)}/cover`;
     const fallbackShotUrl = getGameFallbackThumbUrl(game);
     const thumbEl = document.createElement(headerUrl ? "img" : "div");
     if (headerUrl) {
@@ -280,6 +281,13 @@ function renderGameList() {
       thumbEl.alt = "";
       thumbEl.loading = "lazy";
       thumbEl.onerror = () => {
+        // step 1: try local/Steam Store API cover resolver (handles newer hashed Steam CDN URLs & older remote peers)
+        if (storeCoverUrl && thumbEl.dataset.triedStore !== "1") {
+          thumbEl.dataset.triedStore = "1";
+          thumbEl.src = storeCoverUrl;
+          return;
+        }
+        // step 2: fall back to the game's latest screenshot thumbnail
         if (fallbackShotUrl && thumbEl.dataset.triedFallback !== "1") {
           thumbEl.dataset.triedFallback = "1";
           thumbEl.src = fallbackShotUrl;

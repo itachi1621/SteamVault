@@ -33,6 +33,7 @@ def _resolve_data_dir() -> Path:
 DATA_DIR = _resolve_data_dir()
 CONFIG_FILE = DATA_DIR / "config.json"
 GAME_CACHE_FILE = DATA_DIR / "game_names_cache.json"
+HEADER_CACHE_FILE = DATA_DIR / "header_urls_cache.json"
 CREDENTIALS_FILE = DATA_DIR / "credentials.json"
 TOKEN_FILE = DATA_DIR / "token.json"
 VIDEO_CACHE_DIR = DATA_DIR / "video_cache"
@@ -106,3 +107,19 @@ def load_game_name_cache() -> dict[str, str]:
 def save_game_name_cache(cache: dict[str, str]) -> None:
     ensure_data_dir()
     GAME_CACHE_FILE.write_text(json.dumps(cache, indent=2, sort_keys=True), encoding="utf-8")
+
+
+def load_header_url_cache() -> dict[str, str]:
+    ensure_data_dir()
+    if not HEADER_CACHE_FILE.exists():
+        return {}
+    try:
+        data = json.loads(HEADER_CACHE_FILE.read_text(encoding="utf-8"))
+        return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_header_url_cache(cache: dict[str, str]) -> None:
+    ensure_data_dir()
+    HEADER_CACHE_FILE.write_text(json.dumps(cache, indent=2, sort_keys=True), encoding="utf-8")

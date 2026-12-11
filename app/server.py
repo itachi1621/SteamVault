@@ -18,12 +18,18 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import __version__
-from .config import ensure_remote_pin, load_config, save_config
+from .config import (
+    ensure_remote_pin,
+    load_config,
+    load_header_url_cache,
+    save_config,
+    save_header_url_cache,
+)
 from .drive_service import drive_service
 from .remote_service import (
     disable_os_background_service,
@@ -227,6 +233,43 @@ def api_game_header(game_id: str) -> FileResponse:
     if not header_path or not Path(header_path).is_file():
         raise HTTPException(status_code=404, detail="Local header not found")
     return FileResponse(header_path, headers={"Cache-Control": "public, max-age=86400"})
+
+
+@app.get("/api/games/{game_id}/cover")
+def api_game_cover(game_id: str) -> Any:
+    """Resolve official Steam header art for any game ID (local cache or Steam Store API)."""
+    result = get_discovery()
+    header_path = result.game_headers.get(game_id)
+    if header_path and Path(header_path).is_file():
+        return FileResponse(header_path, headers={"Cache-Control": "public, max-age=86400"})
+
+    # non-Steam 64-bit shortcuts have no Steam Store page
+    try:
+        if int(game_id) > 0xFFFFFFFF:
+            raise HTTPException(status_code=404, detail="No Store cover for non-Steam shortcut")
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="Invalid app ID") from exc
+
+    cache = load_header_url_cache()
+    url = cache.get(game_id)
+    if not url:
+        api_url = f"https://store.steampowered.com/api/appdetails?appids={urllib.parse.quote(game_id)}&filters=basic"
+        req = urllib.request.Request(api_url, headers={"User-Agent": f"SteamVault/{__version__}"})
+        try:
+            with urllib.request.urlopen(req, timeout=4.0) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            entry = data.get(str(game_id), {})
+            if entry.get("success") and isinstance(entry.get("data"), dict):
+                url = str(entry["data"].get("header_image") or "")
+                if url:
+                    cache[game_id] = url
+                    save_header_url_cache(cache)
+        except Exception:
+            pass
+
+    if not url:
+        raise HTTPException(status_code=404, detail="Cover art not found")
+    return RedirectResponse(url, status_code=302, headers={"Cache-Control": "public, max-age=86400"})
 
 
 @app.get("/api/screenshots/{shot_id}/thumb")
