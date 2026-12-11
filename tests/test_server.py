@@ -120,3 +120,11 @@ def test_remote_sharing_status_and_pin_guard():
     all_disc = client.get("/api/machines/discovery")
     assert all_disc.status_code == 200
     assert len(all_disc.json()["machines"]) >= 1
+
+
+def test_update_version_parsing():
+    from app.updater import parse_version
+
+    assert parse_version("v1.2.0") > parse_version("1.1.0")
+    assert parse_version("v1.1.0") == parse_version("1.1.0")
+    assert parse_version("v2.0.0") > parse_version("1.9.9")

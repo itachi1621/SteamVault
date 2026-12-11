@@ -42,6 +42,7 @@ from .steam_discovery import (
     pick_save_file_dialog,
     reveal_in_file_manager,
 )
+from .updater import apply_update, check_for_update
 
 
 def _resolve_static_dir() -> Path:
@@ -1143,3 +1144,16 @@ def api_machines_download(req: MixedDownloadRequest) -> dict[str, Any]:
             errors.append(f"{fname}: {exc}")
 
     return {"saved": saved, "skipped": skipped, "cancelled": False, "path": str(dest_dir), "errors": errors}
+
+
+@app.get("/api/update/check")
+def api_update_check() -> dict[str, Any]:
+    return check_for_update()
+
+
+@app.post("/api/update/apply")
+def api_update_apply() -> dict[str, Any]:
+    try:
+        return apply_update()
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc

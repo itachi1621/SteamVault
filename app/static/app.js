@@ -120,6 +120,16 @@ function shotIsLocal(shot) {
   return !state.activePeerId;
 }
 
+function getGameFallbackThumbUrl(game) {
+  if (!game || !game.fallback_thumb_id) return null;
+  if (state.activePeerId === "__all__") {
+    const src = game.primary_source_id;
+    const base = src && src !== "local" ? `/api/remote/peers/${encodeURIComponent(src)}` : "/api";
+    return `${base}/screenshots/${encodeURIComponent(game.fallback_thumb_id)}/thumb`;
+  }
+  return `${apiBase()}/screenshots/${encodeURIComponent(game.fallback_thumb_id)}/thumb`;
+}
+
 function getGameHeaderUrl(game) {
   if (game.has_local_header) {
     if (state.activePeerId === "__all__") {
@@ -129,7 +139,7 @@ function getGameHeaderUrl(game) {
     }
     return `${apiBase()}/games/${encodeURIComponent(game.game_id)}/header`;
   }
-  return game.cdn_header_url || null;
+  return game.cdn_header_url || getGameFallbackThumbUrl(game);
 }
 
 // discovery and game sidebar
@@ -262,6 +272,7 @@ function renderGameList() {
     btn.dataset.gameId = game.game_id;
 
     const headerUrl = getGameHeaderUrl(game);
+    const fallbackShotUrl = getGameFallbackThumbUrl(game);
     const thumbEl = document.createElement(headerUrl ? "img" : "div");
     if (headerUrl) {
       thumbEl.className = "game-thumb";
@@ -269,6 +280,11 @@ function renderGameList() {
       thumbEl.alt = "";
       thumbEl.loading = "lazy";
       thumbEl.onerror = () => {
+        if (fallbackShotUrl && thumbEl.dataset.triedFallback !== "1") {
+          thumbEl.dataset.triedFallback = "1";
+          thumbEl.src = fallbackShotUrl;
+          return;
+        }
         const fb = document.createElement("div");
         fb.className = "game-thumb-fallback";
         fb.textContent = initials(game.name);
@@ -1100,6 +1116,36 @@ function renderSavedPeers(peers) {
   });
 }
 
+// app update checks
+
+async function checkUpdates(manual = false) {
+  try {
+    const info = await api("/api/update/check");
+    const verText = $("settings-version-text");
+    if (verText) {
+      verText.textContent = info.update_available
+        ? `Current: v${info.current_version} (v${info.latest_version} available)`
+        : `Current: v${info.current_version} (up to date)`;
+    }
+
+    if (info.update_available) {
+      $("update-banner-title").textContent = `SteamVault v${info.latest_version} is available`;
+      $("update-banner-sub").textContent = `(currently on v${info.current_version})`;
+      $("update-release-link").href = info.release_url || "https://github.com/itachi1621/SteamVault/releases";
+      $("update-banner").classList.remove("hidden");
+      if (manual) toast(`Update available: v${info.latest_version}`, "info");
+    } else if (manual) {
+      if (info.checked) {
+        toast(`You're on the latest version (v${info.current_version})`, "success");
+      } else {
+        toast(`Could not check for updates: ${info.error || "offline"}`, "error");
+      }
+    }
+  } catch (err) {
+    if (manual) toast(err.message, "error");
+  }
+}
+
 // modals and settings
 
 function openModal(id) {
@@ -1608,6 +1654,44 @@ function bindEvents() {
     }
   });
 
+  $("btn-check-updates").addEventListener("click", async () => {
+    const btn = $("btn-check-updates");
+    btn.disabled = true;
+    btn.textContent = "Checking…";
+    try {
+      await checkUpdates(true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Check for Updates";
+    }
+  });
+
+  $("btn-dismiss-update").addEventListener("click", () => {
+    $("update-banner").classList.add("hidden");
+  });
+
+  $("btn-apply-update").addEventListener("click", async () => {
+    const btn = $("btn-apply-update");
+    btn.disabled = true;
+    btn.textContent = "Updating…";
+    try {
+      const res = await api("/api/update/apply", { method: "POST" });
+      toast(res.message || "Update complete! Restart SteamVault to apply.", "success");
+      if (res.updated) {
+        $("update-banner-title").textContent = res.message || "Update installed. Restart SteamVault to apply.";
+        $("update-banner-sub").textContent = "";
+        btn.classList.add("hidden");
+      } else {
+        btn.disabled = false;
+        btn.textContent = "Update Now";
+      }
+    } catch (err) {
+      toast(err.message, "error");
+      btn.disabled = false;
+      btn.textContent = "Update Now";
+    }
+  });
+
   // Settings modal
   $("btn-open-settings").addEventListener("click", openSettingsModal);
   $("btn-empty-settings").addEventListener("click", openSettingsModal);
@@ -1638,4 +1722,5 @@ function bindEvents() {
 document.addEventListener("DOMContentLoaded", async () => {
   bindEvents();
   await Promise.all([refreshRemoteStatus(), loadDiscovery(false), refreshDriveStatus()]);
+  checkUpdates(false);
 });

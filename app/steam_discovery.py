@@ -75,6 +75,7 @@ class GameInfo:
     local_header_path: str | None = None
     cdn_header_url: str | None = None
     video_count: int = 0
+    fallback_thumb_id: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -90,6 +91,7 @@ class GameInfo:
             "screenshot_dirs": self.screenshot_dirs,
             "has_local_header": self.local_header_path is not None,
             "cdn_header_url": self.cdn_header_url,
+            "fallback_thumb_id": self.fallback_thumb_id,
         }
 
 
@@ -270,20 +272,39 @@ def _collect_installed_game_names(steam_roots: list[Path]) -> dict[str, str]:
 
 
 def _find_local_header(steam_roots: list[Path], game_id: str) -> str | None:
-    """Locate cached Steam library header image for a game if available locally."""
+    """Locate cached Steam library header art, including Steam's newer hashed subfolders."""
+    preferred_names = (
+        "library_header.jpg",
+        "header.jpg",
+        "library_hero.jpg",
+        "library_capsule.jpg",
+        "library_600x900.jpg",
+    )
     for root in steam_roots:
         cache_dir = root / "appcache" / "librarycache"
         if not cache_dir.is_dir():
             continue
-        candidates = [
+
+        # check legacy flat files first
+        for flat in (
             cache_dir / f"{game_id}_header.jpg",
-            cache_dir / game_id / "header.jpg",
-            cache_dir / f"{game_id}_library_600x900.jpg",
             cache_dir / f"{game_id}_library_hero.jpg",
-        ]
-        for cand in candidates:
-            if cand.is_file():
-                return str(cand)
+            cache_dir / f"{game_id}_library_600x900.jpg",
+        ):
+            if flat.is_file():
+                return str(flat)
+
+        # newer Steam clients store art under librarycache/<appid>/ or <appid>/<sha1>/
+        game_cache = cache_dir / game_id
+        if game_cache.is_dir():
+            for fname in preferred_names:
+                direct = game_cache / fname
+                if direct.is_file():
+                    return str(direct)
+            for fname in preferred_names:
+                for match in game_cache.glob(f"*/{fname}"):
+                    if match.is_file():
+                        return str(match)
     return None
 
 
@@ -729,6 +750,7 @@ def discover_screenshots(
                 screenshot_dirs=sorted(game_dirs.get(game_id, set())),
                 local_header_path=local_header,
                 cdn_header_url=cdn_url,
+                fallback_thumb_id=shots[0].id if shots else None,
             )
         )
 

@@ -165,6 +165,20 @@
         </div>
       </div>
 
+      <!-- Update Available Banner -->
+      <div class="update-banner hidden" id="update-banner">
+        <div class="update-banner-text">
+          <span class="update-pill">UPDATE</span>
+          <strong id="update-banner-title">New version available</strong>
+          <span id="update-banner-sub" class="muted"></span>
+        </div>
+        <div class="update-banner-actions">
+          <a id="update-release-link" class="btn btn-ghost btn-sm" target="_blank" rel="noopener noreferrer">Release Notes</a>
+          <button id="btn-apply-update" class="btn btn-primary btn-sm" type="button">Update Now</button>
+          <button id="btn-dismiss-update" class="icon-btn" title="Dismiss" aria-label="Dismiss">×</button>
+        </div>
+      </div>
+
       <!-- Active Upload Banner -->
       <div class="upload-banner hidden" id="upload-banner">
         <div class="upload-banner-top">
@@ -304,6 +318,16 @@
           <input type="checkbox" id="resolve-online-checkbox" checked />
           <span>Resolve uninstalled Steam game names via Steam Store API (cached locally)</span>
         </label>
+
+        <div class="setup-section" style="border-top:1px solid var(--border);padding-top:14px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+            <div>
+              <h4 style="margin:0;">App Updates</h4>
+              <p id="settings-version-text" class="muted small">Checking version...</p>
+            </div>
+            <button id="btn-check-updates" class="btn btn-secondary btn-sm" type="button">Check for Updates</button>
+          </div>
+        </div>
       </div>
       <div class="modal-footer">
         <button class="btn btn-ghost modal-close" data-close="settings-modal">Cancel</button>
