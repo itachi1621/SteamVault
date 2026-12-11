@@ -16,7 +16,13 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
-from .config import PROJECT_ROOT
+from .config import PROJECT_ROOT, load_config
+from .remote_service import (
+    SYSTEMD_UNIT_NAME,
+    disable_os_background_service,
+    enable_os_background_service,
+    get_os_service_status,
+)
 
 GITHUB_REPO = "itachi1621/SteamVault"
 LATEST_RELEASE_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
@@ -85,6 +91,31 @@ def check_for_update() -> dict[str, Any]:
     }
 
 
+def _restart_background_service_if_active() -> bool:
+    """Restart the persistent LAN sharing/discovery background service if it is running."""
+    cfg = load_config()
+    port = int(cfg.get("remote_port", 8766))
+    status = get_os_service_status(port)
+    if not status.get("installed") and not status.get("active"):
+        return False
+
+    try:
+        if status.get("backend") == "systemd":
+            res = subprocess.run(
+                ["systemctl", "--user", "restart", SYSTEMD_UNIT_NAME],
+                capture_output=True,
+                text=True,
+            )
+            return res.returncode == 0
+        if status.get("backend") == "windows_startup":
+            disable_os_background_service(port)
+            enable_os_background_service(port)
+            return True
+    except Exception:
+        return False
+    return False
+
+
 def apply_update() -> dict[str, Any]:
     """Update SteamVault via git pull (source install) or binary replacement (frozen build)."""
     info = check_for_update()
@@ -122,11 +153,14 @@ def apply_update() -> dict[str, Any]:
                 text=True,
             )
 
+        svc_restarted = _restart_background_service_if_active()
+        svc_note = " Background sharing/discovery service was also restarted." if svc_restarted else ""
         return {
             "updated": True,
             "restart_required": True,
+            "service_restarted": svc_restarted,
             "version": latest,
-            "message": f"Updated to v{latest}. Close and reopen SteamVault to use the new version.",
+            "message": f"Updated to v{latest}.{svc_note} Close and reopen SteamVault to use the new version.",
         }
 
     if mode == "frozen":
@@ -181,11 +215,14 @@ def apply_update() -> dict[str, Any]:
             shutil.copy2(new_bin, staged)
             staged.chmod(staged.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
             os.replace(staged, current_exe)
+            svc_restarted = _restart_background_service_if_active()
+            svc_note = " Background sharing/discovery service was also restarted." if svc_restarted else ""
             return {
                 "updated": True,
                 "restart_required": True,
+                "service_restarted": svc_restarted,
                 "version": latest,
-                "message": f"Updated binary to v{latest}. Close and reopen SteamVault to use the new version.",
+                "message": f"Updated binary to v{latest}.{svc_note} Close and reopen SteamVault to use the new version.",
             }
 
     return {

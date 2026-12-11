@@ -27,11 +27,19 @@ while [[ $# -gt 0 ]]; do
       REQUIRE_PIN="true"
       shift 2
       ;;
+    --update)
+      if [ -d ".git" ]; then
+        echo "Pulling latest SteamVault updates..."
+        git pull --ff-only origin main
+      fi
+      shift
+      ;;
     -h|--help)
-      echo "Usage: ./install_service_linux.sh [--name \"Steam Deck\"] [--port 8766] [--pin 123456]"
-      echo "  --name  Friendly name shown in SteamVault Quick Connect (default: hostname)"
-      echo "  --port  LAN listening port (default: 8766)"
-      echo "  --pin   Optional access PIN (if omitted, 1-click Quick Connect is enabled)"
+      echo "Usage: ./install_service_linux.sh [--name \"Steam Deck\"] [--port 8766] [--pin 123456] [--update]"
+      echo "  --name    Friendly name shown in SteamVault Quick Connect (default: hostname)"
+      echo "  --port    LAN listening port (default: 8766)"
+      echo "  --pin     Optional access PIN (if omitted, 1-click Quick Connect is enabled)"
+      echo "  --update  Pull the latest code from GitHub before restarting the service"
       exit 0
       ;;
     *)
