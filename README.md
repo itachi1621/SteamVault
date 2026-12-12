@@ -1,110 +1,125 @@
-# SteamVault — Steam Screenshot Manager
+<div align="center">
+  <img src="assets/steamvault.png" alt="SteamVault Logo" width="128" height="128" />
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-38bdf8.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20Windows-6366f1.svg)](#install-as-a-desktop-app)
+  <h1>SteamVault</h1>
+  <p><strong>A sleek, cross-platform desktop manager for Steam screenshots and Game Recording video clips.</strong></p>
 
-A stylish, cross-platform (**Linux** & **Windows**) desktop app for discovering, browsing, organizing, and backing up your Steam screenshots to a local/cloud-synced folder or **Google Drive**.
+  <p>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-38bdf8?style=for-the-badge" alt="MIT License" /></a>
+    <img src="https://img.shields.io/badge/Platform-Linux%20%7C%20Windows%20%7C%20Steam%20Deck-6366f1?style=for-the-badge" alt="Platforms" />
+    <img src="https://img.shields.io/badge/Python-3.10%2B-0ea5e9?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.10+" />
+    <img src="https://img.shields.io/badge/Docker-Ready-2496ed?style=for-the-badge&logo=docker&logoColor=white" alt="Docker Ready" />
+    <a href="https://github.com/itachi1621/SteamVault/releases"><img src="https://img.shields.io/github/v/release/itachi1621/SteamVault?style=for-the-badge&color=22c55e" alt="Latest Release" /></a>
+  </p>
 
----
-
-## Features
-
-- **Automatic Steam Discovery (Linux & Windows)**
-  - **Linux:** Automatically scans `~/.local/share/Steam`, `~/.steam/steam`, Flatpak, and Snap Steam directories.
-  - **Windows:** Queries the Windows Registry (`HKCU\Software\Valve\Steam`, `HKLM\SOFTWARE\WOW6432Node\Valve\Steam`) and standard `Program Files` / drive locations.
-  - Supports **custom Steam library paths** and **multiple Steam accounts**.
-- **Lists Only Games With Screenshots**
-  - Resolves game titles from local `appmanifest_*.acf` manifests, `screenshots.vdf` (`shortcutnames` for non-Steam shortcuts), and an optional locally cached Steam Store API fallback for uninstalled games.
-  - Shows game cover art, blurred hero backdrops, screenshot counts, total disk usage, and exact folder locations.
-- **Simple, Effective, Stylish UI**
-  - Dark glassmorphic Steam-inspired interface that launches in a standalone desktop window.
-  - Instant game search, sorting (Recent, Most Screenshots, Name A–Z, Largest Size), and grid density toggle (`S` / `M` / `L`).
-  - Multi-select (`Shift`/`Ctrl`-click or checkboxes), full-screen lightbox (`←` / `→` / `Esc`), delete, and one-click **Open in File Manager**.
-- **Zero-Setup Copy / Sync to Local or Cloud Folder**
-  - Auto-detects **Google Drive for Desktop** (`G:\My Drive` on Windows), **GNOME Online Accounts Google Drive** (Linux), **OneDrive / Dropbox / Nextcloud**, and `Pictures/Steam Screenshots`.
-  - Native OS folder picker (**Browse…**), automatic `<Destination>/<Game Name>/` subfolders, and duplicate skipping for fast incremental syncs.
-- **Optional Direct Google Drive API Upload**
-  - Connect via OAuth 2.0 (`drive.file` least-privilege scope) to upload selected screenshots or entire games directly into `Steam Screenshots/<Game Name>/` with live progress tracking.
+  <p>
+    <a href="#-features">Features</a> &bull;
+    <a href="#-how-it-works">Architecture</a> &bull;
+    <a href="#-install-as-a-desktop-app">Desktop Install</a> &bull;
+    <a href="#-steam-deck--headless-background-service">Steam Deck Agent</a> &bull;
+    <a href="#-docker">Docker</a> &bull;
+    <a href="#-license">License</a>
+  </p>
+</div>
 
 ---
 
-## Install as a Desktop App
+## ✨ Features
 
-### Linux (Applications Menu + Dock)
+| | Feature | Details |
+| :---: | :--- | :--- |
+| 🔍 | **Automatic Steam Discovery** | Finds Steam installs automatically on Linux (`~/.local/share/Steam`, Flatpak, Snap) and Windows (Registry + `Program Files`), supporting multiple Steam accounts and custom paths. |
+| 🎮 | **Games With Media Only** | Lists only games that actually have screenshots or video clips, resolving names from `appmanifest_*.acf`, `screenshots.vdf` (non-Steam shortcuts), and cached Steam Store metadata with official cover art. |
+| 🎬 | **Steam Video Clips (Lossless MP4)** | Discovers Steam Game Recording clips (`.m4s` DASH segments), plays them in-app, and muxes them losslessly to `.mp4` via `ffmpeg` with zero re-encoding. |
+| 📡 | **LAN Quick Connect & Steam Deck Agent** | Run a lightweight headless background service on your Steam Deck or another PC, then browse, play, and download media over Wi-Fi with 1-click Quick Connect (plus optional 6-digit PIN hardening). |
+| 🖥️ | **All Machines View & Filtering** | Switch between individual machines or browse **All Machines** in one unified library, with per-machine badges and filtering. |
+| 🖱️ | **Right-Click Context Menu** | Right-click any photo or video to preview, copy image to clipboard, download (`Save As`), copy to folder, open in file manager, upload to Drive, or delete. |
+| 📂 | **Zero-Setup Folder Sync** | Auto-detects Google Drive for Desktop, GNOME Online Accounts Google Drive, OneDrive, Dropbox, and Pictures. Organizes by game folder and skips duplicates automatically. |
+| ☁️ | **Optional Google Drive API** | Connect via OAuth 2.0 (`drive.file` least-privilege scope) for direct cloud uploads with live progress tracking. |
+| 🔄 | **Built-In Update Checker** | Notifies you when a new GitHub Release is available and updates both the app and background sharing service in place. |
+
+---
+
+## 🗺️ How It Works
+
+```mermaid
+flowchart LR
+    subgraph DECK["🎮 Steam Deck / Secondary PC"]
+        D_STEAM["Steam Screenshots &<br/>Game Recording Clips"]
+        D_SVC["SteamVault Background Service<br/>(read-only, optional PIN)"]
+        D_STEAM --> D_SVC
+    end
+
+    subgraph PC["🖥️ Main PC (Linux / Windows)"]
+        P_STEAM["Local Steam Library<br/>(userdata + librarycache)"]
+        APP["SteamVault Desktop App<br/>(Native Window + FastAPI)"]
+        P_STEAM --> APP
+    end
+
+    D_SVC <-->|"LAN UDP Discovery +<br/>HTTP Media Stream"| APP
+
+    APP -->|"Copy / Incremental Sync"| LOCAL["📁 Local or Synced Cloud Folder<br/>(Drive Desktop, OneDrive, Pictures)"]
+    APP -->|"Optional OAuth 2.0"| GDRIVE["☁️ Google Drive API"]
+    APP -->|"Native Save As"| DL["⬇️ Downloads (JPG / PNG / MP4)"]
+```
+
+---
+
+## 🚀 Install as a Desktop App
+
+### 🐧 Linux (Applications Menu + Dock Icon)
 ```bash
-chmod +x install_linux.sh
+git clone https://github.com/itachi1621/SteamVault.git
+cd SteamVault
+chmod +x install_linux.sh uninstall_linux.sh
 ./install_linux.sh
 ```
-Builds the standalone `SteamVault` binary, installs it to `~/.local/bin/SteamVault`, adds the icon, and registers **SteamVault** in your Applications menu (`~/.local/share/applications/steamvault.desktop`).
+Installs **SteamVault** to `~/.local/bin/SteamVault` with its icon and desktop entry (`~/.local/share/applications/steamvault.desktop`), launching in a native GTK + WebKit2GTK window that exits cleanly on close.
 
-To uninstall:
-```bash
-./uninstall_linux.sh
-```
+To uninstall: `./uninstall_linux.sh`
 
-### Windows (Start Menu + Desktop Shortcut)
-Double-click `install_windows.bat` (or run it in PowerShell / Command Prompt). It builds `SteamVault.exe`, installs it to `%LOCALAPPDATA%\SteamVault`, and creates **Start Menu** and **Desktop** shortcuts.
+### 🪟 Windows (Start Menu + Desktop Shortcut)
+1. Download `SteamVault-Windows.zip` from [GitHub Releases](https://github.com/itachi1621/SteamVault/releases) **or** clone the repo and double-click `install_windows.bat`.
+2. Launches in a native Edge WebView2 desktop window with Start Menu and Desktop shortcuts.
 
 ---
 
-## Standalone Background Service (Steam Deck / Headless Agent)
+## 🎮 Steam Deck / Headless Background Service
 
-Want to leave SteamVault running quietly on your **Steam Deck** (including in Gaming Mode) or another PC so you can browse and download screenshots/videos from your main PC over Wi-Fi?
+Leave a lightweight sharing agent running quietly on your **Steam Deck** (including in Gaming Mode) or another Linux/Windows machine, then pull screenshots and video clips from your main PC over your local network.
 
-### Steam Deck / Linux (No `sudo` needed)
+### Steam Deck / Linux (Zero `sudo`, SteamOS Safe)
 ```bash
+git clone https://github.com/itachi1621/SteamVault.git
+cd SteamVault
 chmod +x install_service_linux.sh uninstall_service_linux.sh
 
-# 1-click Quick Connect (read-only on your local network)
+# 1-click Quick Connect (read-only on your local LAN)
 ./install_service_linux.sh --name "Steam Deck"
 
-# Or require a PIN for extra hardening
+# Optional hardening with a 6-digit PIN
 ./install_service_linux.sh --name "Steam Deck" --pin 482910
+
+# Update an existing installation later
+./install_service_linux.sh --update
 ```
-This installs a lightweight `systemd --user` service (`steamvault-share.service`) with no GUI dependencies and starts it automatically on boot. To remove it:
-```bash
-./uninstall_service_linux.sh
-```
+Uses `requirements-agent.txt` (only `fastapi`, `uvicorn`, and `python-multipart` with no GUI packages) and installs a `systemd --user` service (`steamvault-share.service`). Remove anytime with `./uninstall_service_linux.sh`.
 
-### Windows (Headless Background Service)
-Run `install_service_windows.bat` (optionally pass a custom port, default `8766`). It registers a hidden background startup task so the machine stays reachable on your LAN automatically.
+### Windows (Headless Background Agent)
+Run `install_service_windows.bat` (optionally pass a custom port, default `8766`).
 
-Then open **SteamVault** on your main PC, click the **Network** icon in the top-left sidebar, and click **Quick Connect**.
-
-### Build Standalone Binary Only
-```bash
-# Linux -> dist/SteamVault
-.venv/bin/python build.py
-
-# Windows -> dist\SteamVault.exe
-.venv\Scripts\python.exe build.py
-```
-Pushing to `main` on GitHub also triggers `.github/workflows/build.yml` to build both Linux and Windows standalone executables automatically.
+Then open **SteamVault** on your main PC, click the **Network** icon at the top of the sidebar, and click **Quick Connect**.
 
 ---
 
-## Run from Source
+## 🐳 Docker
 
-### Linux
+### Docker Compose
 ```bash
-./run.sh
-```
-
-### Windows
-```bat
-run.bat
-```
-
----
-
-## Run with Docker
-
-### Docker Compose (Recommended)
-```bash
-# Linux (uses ~/.local/share/Steam by default)
+# Linux (defaults to ~/.local/share/Steam and ~/Pictures/Steam Screenshots)
 docker compose up -d --build
 
-# Custom Steam / export paths
+# Custom paths
 STEAM_PATH="/path/to/Steam" EXPORT_PATH="/path/to/Exports" docker compose up -d --build
 ```
 
@@ -126,26 +141,69 @@ docker run -d --name steamvault -p 8765:8765 `
   -v "${PWD}\.data:/data" `
   steamvault
 ```
-
-Then open **http://localhost:8765** in your browser. (`ffmpeg` is pre-installed inside the container for Steam video clip playback and MP4 export.)
+Open **http://localhost:8765** in your browser. `ffmpeg` is bundled inside the image for Steam video clip playback and MP4 export.
 
 ---
 
-## Optional: Direct Google Drive API Setup
+## 🛠️ Run from Source & Advanced Options
 
-If you prefer direct Google Drive API uploads instead of syncing to a local/Google Drive Desktop folder:
+<details>
+<summary><strong>💻 Run directly from source (Linux / Windows)</strong></summary>
+
+```bash
+# Linux
+./run.sh
+
+# Windows
+run.bat
+```
+
+</details>
+
+<details>
+<summary><strong>📦 Build standalone executable (PyInstaller)</strong></summary>
+
+```bash
+# Linux -> dist/SteamVault
+.venv/bin/python build.py
+
+# Windows -> dist\SteamVault.exe
+.venv\Scripts\python.exe build.py
+```
+Tagging a release (such as `v1.2.0`) automatically triggers `.github/workflows/build.yml` to build and publish `SteamVault-Linux.zip` and `SteamVault-Windows.zip` on GitHub Releases.
+
+</details>
+
+<details>
+<summary><strong>☁️ Optional: Direct Google Drive API setup</strong></summary>
+
+If you prefer direct Google Drive API uploads instead of syncing to a local or Google Drive Desktop folder:
 
 1. Open [Google Cloud Console](https://console.cloud.google.com/) and create or select a project.
 2. Enable the **Google Drive API**.
-3. Go to **APIs & Services → Credentials → Create Credentials → OAuth client ID** and choose **Desktop app**.
-4. Download the JSON file (`credentials.json`).
+3. Go to **APIs & Services > Credentials > Create Credentials > OAuth client ID** and choose **Desktop app**.
+4. Download `credentials.json`.
 5. In SteamVault, click **Drive API** in the bottom-left sidebar, upload `credentials.json`, and click **Connect Google Drive**.
 
-> Credentials and OAuth tokens are stored locally (`.data/` in dev mode, `~/.config/SteamVault` on Linux, or `%APPDATA%\SteamVault` on Windows) and are excluded from Git via `.gitignore`.
+Credentials and OAuth tokens are stored locally (`.data/` in dev mode, `~/.config/SteamVault` on Linux, or `%APPDATA%\SteamVault` on Windows) and are excluded from Git via `.gitignore`.
+
+</details>
 
 ---
 
-## Running Tests
+## ⌨️ Controls & Shortcuts
+
+| Action | Shortcut / Gesture |
+| :--- | :--- |
+| Preview screenshot / play video | Click card |
+| Select multiple items | Checkbox, `Ctrl+Click`, or `Shift+Click` (range) |
+| Quick actions (copy image, download, reveal) | Right-click any card |
+| Next / previous in lightbox | `←` / `→` arrow keys |
+| Close lightbox or modal | `Esc` |
+
+---
+
+## 🧪 Running Tests
 
 ```bash
 .venv/bin/pytest -v
@@ -153,6 +211,6 @@ If you prefer direct Google Drive API uploads instead of syncing to a local/Goog
 
 ---
 
-## License
+## 📄 License
 
-This project is licensed under the **MIT License** — Copyright (c) 2026 **itachi1621**. See the [LICENSE](LICENSE) file for details.
+Licensed under the **MIT License**, Copyright (c) 2026 **itachi1621**. See [LICENSE](LICENSE) for full details.
