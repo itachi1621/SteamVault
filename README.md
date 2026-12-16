@@ -117,29 +117,30 @@ Then open **SteamVault** on your main PC, click the **Network** icon at the top 
 ### Docker Compose
 ```bash
 # Linux (defaults to ~/.local/share/Steam and ~/Pictures/Steam Screenshots)
-docker compose up -d --build
+docker compose up -d
 
 # Custom paths
-STEAM_PATH="/path/to/Steam" EXPORT_PATH="/path/to/Exports" docker compose up -d --build
+STEAM_PATH="/path/to/Steam" EXPORT_PATH="/path/to/Exports" docker compose up -d
 ```
 
 ### Docker CLI
+Pull the prebuilt image from GitHub Container Registry (or build locally with `docker build -t steamvault .`):
 ```bash
-docker build -t steamvault .
+docker pull ghcr.io/itachi1621/steamvault:latest
 
 # Linux
 docker run -d --name steamvault -p 8765:8765 \
   -v "$HOME/.local/share/Steam:/steam:ro" \
   -v "$HOME/Pictures/Steam Screenshots:/exports" \
   -v "$(pwd)/.data:/data" \
-  steamvault
+  ghcr.io/itachi1621/steamvault:latest
 
 # Windows (PowerShell)
 docker run -d --name steamvault -p 8765:8765 `
   -v "C:\Program Files (x86)\Steam:/steam:ro" `
   -v "$env:USERPROFILE\Pictures\Steam Screenshots:/exports" `
   -v "${PWD}\.data:/data" `
-  steamvault
+  ghcr.io/itachi1621/steamvault:latest
 ```
 Open **http://localhost:8765** in your browser. `ffmpeg` is bundled inside the image for Steam video clip playback and MP4 export.
 

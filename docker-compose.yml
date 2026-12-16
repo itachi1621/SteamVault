@@ -1,5 +1,6 @@
 services:
   steamvault:
+    image: ghcr.io/itachi1621/steamvault:latest
     build: .
     container_name: steamvault
     ports:

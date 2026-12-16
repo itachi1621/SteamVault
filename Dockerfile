@@ -1,5 +1,11 @@
 FROM python:3.12-slim
 
+LABEL org.opencontainers.image.title="SteamVault" \
+      org.opencontainers.image.description="Cross-platform manager for Steam screenshots and Game Recording video clips" \
+      org.opencontainers.image.source="https://github.com/itachi1621/SteamVault" \
+      org.opencontainers.image.authors="itachi1621" \
+      org.opencontainers.image.licenses="MIT"
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     STEAMVAULT_DATA_DIR=/data \
