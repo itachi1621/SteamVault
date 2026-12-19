@@ -68,6 +68,13 @@ jobs:
           name: ${{ matrix.artifact_name }}
           path: ${{ matrix.zip_name }}
 
+      - name: Upload standalone Windows executable
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: SteamVault-Windows-Exe
+          path: dist/SteamVault.exe
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: build
@@ -87,10 +94,13 @@ jobs:
           name: "SteamVault ${{ github.ref_name }}"
           body: |
             ### Downloads
+            - **Windows (direct):** `SteamVault.exe` (standalone desktop app)
+            - **Windows (archive):** `SteamVault-Windows.zip` (`SteamVault.exe` + docs + icon)
             - **Linux:** `SteamVault-Linux.zip` (standalone executable + icon)
-            - **Windows:** `SteamVault-Windows.zip` (`SteamVault.exe` standalone desktop app)
+            - **Docker:** `docker pull ghcr.io/itachi1621/steamvault:latest`
             - **Source code:** Attached automatically below as `.zip` and `.tar.gz`
 
             See `README.md` for desktop installation (`install_linux.sh` / `install_windows.bat`) and Docker instructions.
           files: |
             release-assets/*.zip
+            release-assets/*.exe
