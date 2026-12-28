@@ -231,7 +231,7 @@ class MainActivity : AppCompatActivity() {
     inner class SteamVaultBridge {
 
         @JavascriptInterface
-        fun getAppVersion(): String = "1.2.0"
+        fun getAppVersion(): String = "1.3.0"
 
         @JavascriptInterface
         fun openExternalUrl(urlStr: String) {
@@ -344,7 +344,7 @@ class MainActivity : AppCompatActivity() {
                         connectTimeout = 5000
                         readTimeout = 15000
                         instanceFollowRedirects = true
-                        setRequestProperty("User-Agent", "SteamVault-Android/1.2.0")
+                        setRequestProperty("User-Agent", "SteamVault-Android/1.3.0")
                         if (pin.isNotBlank()) {
                             setRequestProperty("X-SteamVault-Pin", pin.trim())
                         }
