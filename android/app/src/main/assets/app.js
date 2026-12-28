@@ -40,9 +40,9 @@
 
   function getAppVersion() {
     try {
-      return (bridge && bridge.getAppVersion && bridge.getAppVersion()) || "1.3.1";
+      return (bridge && bridge.getAppVersion && bridge.getAppVersion()) || "1.3.2";
     } catch {
-      return "1.3.1";
+      return "1.3.2";
     }
   }
 
