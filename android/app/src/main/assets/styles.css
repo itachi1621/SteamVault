@@ -495,6 +495,8 @@ body.has-batch-bar .main-wrap {
   background: #0f172a;
   padding: 0;
   cursor: pointer;
+  -webkit-touch-callout: none;
+  touch-action: manipulation;
   transition: transform 0.14s ease, border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
@@ -508,6 +510,8 @@ body.has-batch-bar .main-wrap {
   height: 100%;
   object-fit: cover;
   display: block;
+  pointer-events: none;
+  -webkit-touch-callout: none;
   transition: opacity 0.15s ease;
 }
 

@@ -884,25 +884,50 @@
     renderMedia();
   });
 
-  // Long-press on a media tile enters multi-select mode
+  // Long-press on a media tile enters multi-select mode (tolerates minor thumb jitter < 14px)
   let longPressTimer = null;
   let longPressFired = false;
+  let pressStartX = 0;
+  let pressStartY = 0;
+
+  mediaGrid.addEventListener("contextmenu", (e) => {
+    if (e.target.closest(".media-tile")) {
+      e.preventDefault();
+    }
+  });
 
   mediaGrid.addEventListener("pointerdown", (e) => {
     const tile = e.target.closest(".media-tile");
     if (!tile || state.selectMode) return;
     longPressFired = false;
+    pressStartX = e.clientX;
+    pressStartY = e.clientY;
+    clearTimeout(longPressTimer);
     longPressTimer = setTimeout(() => {
       longPressFired = true;
       state.selectMode = true;
       state.selectedIds.add(tile.dataset.mediaId);
+      if (navigator.vibrate) navigator.vibrate(25);
       renderMedia();
-    }, 420);
+    }, 360);
   });
 
-  mediaGrid.addEventListener("pointerup", () => clearTimeout(longPressTimer));
-  mediaGrid.addEventListener("pointermove", () => clearTimeout(longPressTimer));
-  mediaGrid.addEventListener("pointercancel", () => clearTimeout(longPressTimer));
+  mediaGrid.addEventListener("pointermove", (e) => {
+    if (!longPressTimer) return;
+    const dx = Math.abs(e.clientX - pressStartX);
+    const dy = Math.abs(e.clientY - pressStartY);
+    if (dx > 14 || dy > 14) {
+      clearTimeout(longPressTimer);
+      longPressTimer = null;
+    }
+  });
+
+  const cancelLongPress = () => {
+    clearTimeout(longPressTimer);
+    longPressTimer = null;
+  };
+  mediaGrid.addEventListener("pointerup", cancelLongPress);
+  mediaGrid.addEventListener("pointercancel", cancelLongPress);
 
   mediaGrid.addEventListener("click", (e) => {
     const tile = e.target.closest("[data-media-idx]");

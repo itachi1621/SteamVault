@@ -6,16 +6,19 @@
 
   <p>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-38bdf8?style=for-the-badge" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/Platform-Linux%20%7C%20Windows%20%7C%20Steam%20Deck-6366f1?style=for-the-badge" alt="Platforms" />
+    <img src="https://img.shields.io/badge/Platform-Linux%20%7C%20Windows%20%7C%20Android%20%7C%20Steam%20Deck-6366f1?style=for-the-badge" alt="Platforms" />
     <img src="https://img.shields.io/badge/Python-3.10%2B-0ea5e9?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.10+" />
     <img src="https://img.shields.io/badge/Docker-Ready-2496ed?style=for-the-badge&logo=docker&logoColor=white" alt="Docker Ready" />
+    <a href="https://steamvault.zerosystems.org"><img src="https://img.shields.io/badge/Website-steamvault.zerosystems.org-0ea5e9?style=for-the-badge" alt="Website" /></a>
     <a href="https://github.com/itachi1621/SteamVault/releases"><img src="https://img.shields.io/github/v/release/itachi1621/SteamVault?style=for-the-badge&color=22c55e" alt="Latest Release" /></a>
   </p>
 
   <p>
+    <a href="https://steamvault.zerosystems.org">Website</a> &bull;
     <a href="#-features">Features</a> &bull;
     <a href="#-how-it-works">Architecture</a> &bull;
     <a href="#-install-as-a-desktop-app">Desktop Install</a> &bull;
+    <a href="#-android-companion-app">Android App</a> &bull;
     <a href="#-steam-deck--headless-background-service">Steam Deck Agent</a> &bull;
     <a href="#-docker">Docker</a> &bull;
     <a href="#-license">License</a>
@@ -36,6 +39,7 @@
 | 🖱️ | **Right-Click Context Menu** | Right-click any photo or video to preview, copy image to clipboard, download (`Save As`), copy to folder, open in file manager, upload to Drive, or delete. |
 | 📂 | **Zero-Setup Folder Sync** | Auto-detects Google Drive for Desktop, GNOME Online Accounts Google Drive, OneDrive, Dropbox, and Pictures. Organizes by game folder and skips duplicates automatically. |
 | ☁️ | **Optional Google Drive API** | Connect via OAuth 2.0 (`drive.file` least-privilege scope) for direct cloud uploads with live progress tracking. |
+| 📱 | **Android Companion App** | Browse, play, and batch-download or share screenshots and MP4 clips straight from any awake PC or Steam Deck over Wi-Fi (UDP auto-discovery) or Tailscale IP. Long-press to multi-select, with a built-in GitHub Releases update checker. |
 | 🔄 | **Built-In Update Checker** | Notifies you when a new GitHub Release is available and updates both the app and background sharing service in place. |
 
 ---
@@ -79,8 +83,19 @@ Installs **SteamVault** to `~/.local/bin/SteamVault` with its icon and desktop e
 To uninstall: `./uninstall_linux.sh`
 
 ### 🪟 Windows (Start Menu + Desktop Shortcut)
-1. Download `SteamVault-Windows.zip` from [GitHub Releases](https://github.com/itachi1621/SteamVault/releases) **or** clone the repo and double-click `install_windows.bat`.
+1. Download `SteamVault.exe` directly (or `SteamVault-Windows.zip`) from [steamvault.zerosystems.org](https://steamvault.zerosystems.org) / [GitHub Releases](https://github.com/itachi1621/SteamVault/releases), **or** clone the repo and double-click `install_windows.bat`.
 2. Launches in a native Edge WebView2 desktop window with Start Menu and Desktop shortcuts.
+
+---
+
+## 📱 Android Companion App
+
+Access screenshots and lossless Game Recording clips directly on your phone from any awake PC or Steam Deck running SteamVault - no main hub PC required.
+
+1. Download **`SteamVault-Android.apk`** from [steamvault.zerosystems.org](https://steamvault.zerosystems.org) or [GitHub Releases](https://github.com/itachi1621/SteamVault/releases/latest) (Android 7.0+).
+2. Tap **Scan Wi-Fi** to auto-discover running SteamVault hosts via UDP, or tap **Add IP / Tailscale** to connect over LAN or Tailscale (`100.x.y.z:8766`).
+3. **Long-press** any screenshot or clip (or tap **Select**) to multi-select and batch **Save** to your Android gallery (`Pictures/SteamVault` and `Movies/SteamVault`) or batch **Share** straight to Discord, Messages, and other apps.
+4. Built-in **Check Updates** notifies you when a new signed APK release is available.
 
 ---
 
