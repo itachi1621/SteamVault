@@ -11,8 +11,8 @@ android {
         applicationId = "org.zerosystems.steamvault"
         minSdk = 24
         targetSdk = 35
-        versionCode = 130
-        versionName = "1.3.0"
+        versionCode = 131
+        versionName = "1.3.1"
     }
 
     signingConfigs {
