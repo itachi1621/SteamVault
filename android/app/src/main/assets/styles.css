@@ -180,6 +180,51 @@ input {
   color: var(--text-secondary);
 }
 
+/* Pull-to-Refresh Indicator */
+.ptr-indicator {
+  position: fixed;
+  top: 62px;
+  left: 50%;
+  z-index: 35;
+  transform: translate(-50%, -44px) scale(0.6);
+  opacity: 0;
+  pointer-events: none;
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
+}
+
+.ptr-indicator.pulling {
+  transition: none;
+}
+
+.ptr-circle {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  background: rgba(15, 23, 42, 0.96);
+  border: 1.5px solid var(--border);
+  color: var(--text-secondary);
+  display: grid;
+  place-items: center;
+  box-shadow: 0 10px 26px rgba(2, 6, 23, 0.65);
+  transition: border-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.ptr-indicator.ready .ptr-circle,
+.ptr-indicator.refreshing .ptr-circle {
+  border-color: var(--accent);
+  color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.2), 0 10px 26px rgba(2, 6, 23, 0.65);
+}
+
+.ptr-indicator.refreshing #ptrIcon {
+  animation: ptrSpin 0.8s linear infinite;
+}
+
+@keyframes ptrSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
 /* Main */
 .main-wrap {
   padding: 14px;

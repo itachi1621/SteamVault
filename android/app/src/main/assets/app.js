@@ -40,9 +40,9 @@
 
   function getAppVersion() {
     try {
-      return (bridge && bridge.getAppVersion && bridge.getAppVersion()) || "1.3.2";
+      return (bridge && bridge.getAppVersion && bridge.getAppVersion()) || "1.3.3";
     } catch {
-      return "1.3.2";
+      return "1.3.3";
     }
   }
 
@@ -1073,6 +1073,164 @@
       changePollBusy = false;
     }
   }
+
+  // Pull-to-refresh gesture (works at top of Games, Media, and Machines views)
+  const ptrIndicator = document.getElementById("ptrIndicator");
+  const ptrIcon = document.getElementById("ptrIcon");
+  const PTR_THRESHOLD = 72;
+  const PTR_MAX_PULL = 128;
+  let ptrStartY = 0;
+  let ptrPullDist = 0;
+  let ptrTracking = false;
+  let ptrRefreshing = false;
+  let ptrHapticFired = false;
+
+  function canPullToRefresh() {
+    if (ptrRefreshing) return false;
+    if (window.scrollY > 2) return false;
+    if (!lightbox.classList.contains("hidden")) return false;
+    if (!addModal.classList.contains("hidden")) return false;
+    if (!pinModal.classList.contains("hidden")) return false;
+    return true;
+  }
+
+  function resetPtr() {
+    ptrIndicator.classList.remove("pulling", "ready", "refreshing");
+    ptrIndicator.style.transform = "";
+    ptrIndicator.style.opacity = "";
+    ptrIcon.style.transform = "";
+  }
+
+  async function runPullRefresh() {
+    ptrRefreshing = true;
+    ptrIndicator.classList.remove("pulling", "ready");
+    ptrIndicator.classList.add("refreshing");
+    ptrIndicator.style.transform = "translate(-50%, 16px) scale(1)";
+    ptrIndicator.style.opacity = "1";
+    ptrIcon.style.transform = "";
+
+    try {
+      if (state.view === "machines") {
+        await Promise.all([scanLan(), pingSavedMachines()]);
+      } else if (state.activeMachine) {
+        const prevRev = state.lastRevision;
+        let changed = true;
+        try {
+          const q = prevRev ? `?since=${encodeURIComponent(prevRev)}` : "";
+          const chk = await apiGet(state.activeMachine, `/api/changes${q}`);
+          if (chk && chk.revision) {
+            changed = !prevRev || Boolean(chk.changed);
+            state.lastRevision = chk.revision;
+          }
+        } catch {
+          changed = true;
+        }
+
+        if (state.view === "games") {
+          const disc = await apiGet(
+            state.activeMachine,
+            `/api/discovery${changed ? "?refresh=true" : ""}`
+          );
+          state.games = Array.isArray(disc.games) ? disc.games : [];
+          if (disc.revision) state.lastRevision = disc.revision;
+          renderGames();
+          showToast(changed ? "Library updated" : "Library is up to date");
+        } else if (state.view === "media" && state.activeGame) {
+          const prevCount = state.media.length;
+          if (changed) {
+            await apiGet(state.activeMachine, "/api/discovery?refresh=true").catch(() => {});
+          }
+          const data = await apiGet(
+            state.activeMachine,
+            `/api/games/${encodeURIComponent(state.activeGame.game_id)}/screenshots`
+          );
+          state.media = Array.isArray(data.screenshots) ? data.screenshots : [];
+          renderMedia();
+          const diff = state.media.length - prevCount;
+          if (diff > 0) {
+            showToast(`Found ${diff} new ${diff === 1 ? "capture" : "captures"}`);
+          } else {
+            showToast(changed ? "Captures refreshed" : "No new captures yet");
+          }
+        }
+      }
+    } catch (err) {
+      showToast(`Refresh failed: ${err.message || "error"}`);
+    } finally {
+      ptrRefreshing = false;
+      resetPtr();
+    }
+  }
+
+  document.addEventListener(
+    "touchstart",
+    (e) => {
+      if (e.touches.length !== 1 || !canPullToRefresh()) return;
+      ptrStartY = e.touches[0].clientY;
+      ptrPullDist = 0;
+      ptrTracking = true;
+      ptrHapticFired = false;
+    },
+    { passive: true }
+  );
+
+  document.addEventListener(
+    "touchmove",
+    (e) => {
+      if (!ptrTracking || e.touches.length !== 1) return;
+      if (window.scrollY > 2) {
+        ptrTracking = false;
+        resetPtr();
+        return;
+      }
+      const dy = e.touches[0].clientY - ptrStartY;
+      if (dy <= 6) {
+        ptrPullDist = 0;
+        resetPtr();
+        return;
+      }
+
+      // Rubber-band resistance curve
+      ptrPullDist = Math.min(PTR_MAX_PULL, dy * 0.55);
+      const progress = Math.min(1, ptrPullDist / PTR_THRESHOLD);
+      const translateY = -44 + ptrPullDist * 0.85;
+      const scale = 0.65 + progress * 0.35;
+      const deg = progress * 240;
+
+      ptrIndicator.classList.add("pulling");
+      ptrIndicator.style.opacity = String(Math.min(1, progress * 1.15));
+      ptrIndicator.style.transform = `translate(-50%, ${translateY.toFixed(1)}px) scale(${scale.toFixed(2)})`;
+      ptrIcon.style.transform = `rotate(${deg.toFixed(0)}deg)`;
+
+      const isReady = ptrPullDist >= PTR_THRESHOLD;
+      ptrIndicator.classList.toggle("ready", isReady);
+      if (isReady && !ptrHapticFired) {
+        ptrHapticFired = true;
+        if (navigator.vibrate) navigator.vibrate(15);
+      } else if (!isReady) {
+        ptrHapticFired = false;
+      }
+    },
+    { passive: true }
+  );
+
+  document.addEventListener("touchend", () => {
+    if (!ptrTracking) return;
+    ptrTracking = false;
+    if (ptrPullDist >= PTR_THRESHOLD) {
+      runPullRefresh();
+    } else {
+      resetPtr();
+    }
+    ptrPullDist = 0;
+  });
+
+  document.addEventListener("touchcancel", () => {
+    if (!ptrTracking) return;
+    ptrTracking = false;
+    ptrPullDist = 0;
+    resetPtr();
+  });
 
   // Boot
   renderSavedMachines();
