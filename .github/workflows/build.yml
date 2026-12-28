@@ -75,13 +75,73 @@ jobs:
           name: SteamVault-Windows-Exe
           path: dist/SteamVault.exe
 
-  release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+  build-android:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Download Linux & Windows archives
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Prepare signing keystore
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          KEYSTORE_FILE="$RUNNER_TEMP/steamvault-release.jks"
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$KEYSTORE_FILE"
+            echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
+          else
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE_FILE" \
+              -storepass steamvault \
+              -alias steamvault \
+              -keypass steamvault \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=SteamVault, OU=Mobile, O=ZeroSystems, L=Local, S=NA, C=US"
+            echo "ANDROID_KEYSTORE_PASSWORD=steamvault" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=steamvault" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=steamvault" >> "$GITHUB_ENV"
+          fi
+          echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+
+      - name: Build signed release APK
+        working-directory: android
+        run: gradle assembleRelease --no-daemon
+
+      - name: Upload Android APK artifact
+        run: cp android/app/build/outputs/apk/release/app-release.apk SteamVault-Android.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: SteamVault-Android
+          path: SteamVault-Android.apk
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, build-android]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download release artifacts
         uses: actions/download-artifact@v4
         with:
           path: release-assets
@@ -97,6 +157,7 @@ jobs:
             - **Windows (direct):** `SteamVault.exe` (standalone desktop app)
             - **Windows (archive):** `SteamVault-Windows.zip` (`SteamVault.exe` + docs + icon)
             - **Linux:** `SteamVault-Linux.zip` (standalone executable + icon)
+            - **Android:** `SteamVault-Android.apk` (LAN UDP auto-discovery + Tailscale mobile companion)
             - **Docker:** `docker pull ghcr.io/itachi1621/steamvault:latest`
             - **Source code:** Attached automatically below as `.zip` and `.tar.gz`
 
@@ -104,3 +165,4 @@ jobs:
           files: |
             release-assets/*.zip
             release-assets/*.exe
+            release-assets/*.apk
