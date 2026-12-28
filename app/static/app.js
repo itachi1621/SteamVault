@@ -1725,10 +1725,38 @@ function bindEvents() {
   });
 }
 
+// Lightweight background change polling (checks fast directory fingerprint every 15s + on focus)
+let _lastLibraryRevision = "";
+let _changeCheckInFlight = false;
+
+async function checkLibraryChanges() {
+  if (_changeCheckInFlight || document.visibilityState !== "visible") return;
+  _changeCheckInFlight = true;
+  try {
+    const q = _lastLibraryRevision ? `?since=${encodeURIComponent(_lastLibraryRevision)}` : "";
+    const res = await api(`/api/changes${q}`);
+    if (res && res.revision) {
+      const changed = Boolean(_lastLibraryRevision && res.changed);
+      _lastLibraryRevision = res.revision;
+      if (changed) {
+        await loadDiscovery(false);
+        toast("New captures detected - library updated", "info");
+      }
+    }
+  } catch {
+    // ignore transient poll errors
+  } finally {
+    _changeCheckInFlight = false;
+  }
+}
+
 // initial load
 
 document.addEventListener("DOMContentLoaded", async () => {
   bindEvents();
   await Promise.all([refreshRemoteStatus(), loadDiscovery(false), refreshDriveStatus()]);
   checkUpdates(false);
+  checkLibraryChanges();
+  setInterval(checkLibraryChanges, 15000);
+  window.addEventListener("focus", checkLibraryChanges);
 });

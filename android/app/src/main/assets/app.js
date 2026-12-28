@@ -114,6 +114,7 @@
     lbIndex: -1,
     pendingPinPeer: null,
     updateDownloadUrl: "",
+    lastRevision: "",
   };
 
   function loadMachines() {
@@ -462,6 +463,7 @@
         `/api/discovery${forceRefresh ? "?refresh=true" : ""}`
       );
       state.games = Array.isArray(data.games) ? data.games : [];
+      if (data.revision) state.lastRevision = data.revision;
       renderGames();
     } catch (err) {
       gamesStatus.textContent = `Failed to load library: ${err.message}`;
@@ -1028,10 +1030,58 @@
     return escapeHtml(str).replace(/'/g, "&#39;");
   }
 
+  // Fast background change check (polls /api/changes every 15s + on app resume)
+  let changePollBusy = false;
+  async function checkRemoteChanges() {
+    if (
+      changePollBusy ||
+      !state.activeMachine ||
+      state.view === "machines" ||
+      state.selectMode ||
+      !lightbox.classList.contains("hidden") ||
+      document.visibilityState !== "visible"
+    ) {
+      return;
+    }
+    changePollBusy = true;
+    try {
+      const q = state.lastRevision ? `?since=${encodeURIComponent(state.lastRevision)}` : "";
+      const res = await apiGet(state.activeMachine, `/api/changes${q}`);
+      if (res && res.revision) {
+        const changed = Boolean(state.lastRevision && res.changed);
+        state.lastRevision = res.revision;
+        if (changed) {
+          if (state.view === "games") {
+            const disc = await apiGet(state.activeMachine, "/api/discovery");
+            state.games = Array.isArray(disc.games) ? disc.games : [];
+            renderGames();
+            showToast("Library updated - new captures found");
+          } else if (state.view === "media" && state.activeGame) {
+            const data = await apiGet(
+              state.activeMachine,
+              `/api/games/${encodeURIComponent(state.activeGame.game_id)}/screenshots`
+            );
+            state.media = Array.isArray(data.screenshots) ? data.screenshots : [];
+            renderMedia();
+            showToast("New captures added");
+          }
+        }
+      }
+    } catch {
+      // Older v1.2/v1.3.0 hosts without /api/changes simply skip polling
+    } finally {
+      changePollBusy = false;
+    }
+  }
+
   // Boot
   renderSavedMachines();
   updateMachinePill();
   checkForUpdates(true);
+  setInterval(checkRemoteChanges, 15000);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") checkRemoteChanges();
+  });
 
   const lastUrl = localStorage.getItem(ACTIVE_KEY);
   const lastMachine = state.machines.find((m) => m.url === lastUrl);

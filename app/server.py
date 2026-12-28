@@ -10,6 +10,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -39,6 +40,7 @@ from .remote_service import (
 )
 from .steam_discovery import (
     DiscoveryResult,
+    compute_library_fingerprint,
     copy_image_to_clipboard,
     detect_export_presets,
     discover_screenshots,
@@ -66,6 +68,7 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 # remote LAN clients are restricted to read-only browsing and media streaming
 _REMOTE_ALLOWED_PATTERNS = [
     re.compile(r"^/api/share/ping$"),
+    re.compile(r"^/api/changes$"),
     re.compile(r"^/api/discovery$"),
     re.compile(r"^/api/games/[^/]+/(screenshots|header)$"),
     re.compile(r"^/api/screenshots/[^/]+/(thumb|image|video)$"),
@@ -93,20 +96,37 @@ async def remote_pin_guard(request: Request, call_next: Any) -> Any:
 
 _state_lock = threading.Lock()
 _cached_discovery: DiscoveryResult | None = None
+_cached_fingerprint: str = ""
+_last_fingerprint_check: float = 0.0
+_FINGERPRINT_CHECK_INTERVAL = 2.0
 
 
-def get_discovery(refresh: bool = False) -> DiscoveryResult:
-    global _cached_discovery
+def get_discovery(refresh: bool = False, check_changes: bool = False) -> DiscoveryResult:
+    global _cached_discovery, _cached_fingerprint, _last_fingerprint_check
     with _state_lock:
+        now = time.monotonic()
+        should_check = check_changes or (
+            _cached_discovery is not None and (now - _last_fingerprint_check) >= _FINGERPRINT_CHECK_INTERVAL
+        )
         if _cached_discovery is None or refresh:
+            _cached_fingerprint = compute_library_fingerprint()
             _cached_discovery = discover_screenshots()
+            _last_fingerprint_check = now
+        elif should_check:
+            current_fp = compute_library_fingerprint()
+            _last_fingerprint_check = now
+            if current_fp != _cached_fingerprint:
+                _cached_fingerprint = current_fp
+                _cached_discovery = discover_screenshots()
         return _cached_discovery
 
 
 def reset_discovery_cache() -> None:
-    global _cached_discovery
+    global _cached_discovery, _cached_fingerprint, _last_fingerprint_check
     with _state_lock:
         _cached_discovery = None
+        _cached_fingerprint = ""
+        _last_fingerprint_check = 0.0
 
 
 class SettingsUpdate(BaseModel):
@@ -200,10 +220,30 @@ def index() -> FileResponse:
     return FileResponse(STATIC_DIR / "index.html")
 
 
+@app.get("/api/changes")
+def api_changes(since: str | None = Query(default=None)) -> dict[str, Any]:
+    """Fast change-detection endpoint for desktop and mobile auto-refresh.
+
+    Computes a directory mtime/count fingerprint in milliseconds. Only rescans the
+    library when something actually changed on disk.
+    """
+    result = get_discovery(check_changes=True)
+    revision = _cached_fingerprint
+    return {
+        "revision": revision,
+        "changed": bool(since and since != revision),
+        "total_games": len(result.games),
+        "total_screenshots": result.total_screenshots,
+        "total_videos": result.total_videos,
+    }
+
+
 @app.get("/api/discovery")
 def api_discovery(refresh: bool = Query(default=False)) -> dict[str, Any]:
-    result = get_discovery(refresh=refresh)
-    return result.summary_dict()
+    result = get_discovery(refresh=refresh, check_changes=True)
+    data = result.summary_dict()
+    data["revision"] = _cached_fingerprint
+    return data
 
 
 @app.get("/api/games/{game_id}/screenshots")

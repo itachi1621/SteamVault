@@ -128,3 +128,42 @@ def test_update_version_parsing():
     assert parse_version("v1.2.0") > parse_version("1.1.0")
     assert parse_version("v1.1.0") == parse_version("1.1.0")
     assert parse_version("v2.0.0") > parse_version("1.9.9")
+
+
+def test_incremental_change_detection(tmp_path, monkeypatch):
+    mock_steam = _build_mock_steam(tmp_path)
+    monkeypatch.setattr("app.steam_discovery.find_steam_roots", lambda custom_paths=None: [mock_steam])
+    server.reset_discovery_cache()
+
+    client = TestClient(server.app)
+
+    # Initial discovery & revision
+    c0 = client.get("/api/changes").json()
+    assert c0["total_games"] == 2
+    assert c0["total_screenshots"] == 3
+    rev0 = c0["revision"]
+    assert rev0
+
+    # Unchanged library reports changed=False without rescanning
+    c_same = client.get(f"/api/changes?since={rev0}").json()
+    assert c_same["changed"] is False
+    assert c_same["revision"] == rev0
+
+    # Add a new screenshot to an existing game (Stardew Valley: 413150)
+    shots_dir = mock_steam / "userdata" / "12345678" / "760" / "remote" / "413150" / "screenshots"
+    (shots_dir / "20261227230000_1.jpg").write_bytes(b"\xff\xd8\xff\xd9")
+
+    c1 = client.get(f"/api/changes?since={rev0}").json()
+    assert c1["changed"] is True
+    assert c1["revision"] != rev0
+    assert c1["total_screenshots"] == 4
+
+    # Add a brand-new game with a screenshot
+    new_game_shots = mock_steam / "userdata" / "12345678" / "760" / "remote" / "1091500" / "screenshots"
+    new_game_shots.mkdir(parents=True)
+    (new_game_shots / "20261227230100_1.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+
+    c2 = client.get(f"/api/changes?since={c1['revision']}").json()
+    assert c2["changed"] is True
+    assert c2["total_games"] == 3
+    assert c2["total_screenshots"] == 5

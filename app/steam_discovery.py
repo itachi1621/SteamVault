@@ -549,6 +549,77 @@ def _parse_timestamp_from_filename(filename: str) -> float | None:
     return None
 
 
+def compute_library_fingerprint(custom_paths: list[str] | None = None) -> str:
+    """Compute a fast SHA-1 fingerprint of Steam screenshot and clip directories.
+
+    Checks directory mtimes and entry counts without reading or stat-ing individual
+    screenshot files, so unchanged libraries return in a few milliseconds while new
+    screenshots, clips, or newly captured games change the fingerprint immediately.
+    """
+    if custom_paths is None:
+        cfg = load_config()
+        custom_paths = cfg.get("custom_steam_paths", [])
+
+    steam_roots = find_steam_roots(custom_paths)
+    hasher = hashlib.sha1()
+
+    def _record_dir(path: Path) -> None:
+        try:
+            st = path.stat()
+            with os.scandir(path) as it:
+                count = sum(1 for _ in it)
+            hasher.update(f"D|{path}|{st.st_mtime_ns}|{count}\n".encode("utf-8", errors="ignore"))
+        except OSError:
+            pass
+
+    def _record_file(path: Path) -> None:
+        try:
+            st = path.stat()
+            hasher.update(f"F|{path}|{st.st_mtime_ns}|{st.st_size}\n".encode("utf-8", errors="ignore"))
+        except OSError:
+            pass
+
+    for root in steam_roots:
+        userdata_dir = root / "userdata"
+        if not userdata_dir.is_dir():
+            continue
+        _record_dir(userdata_dir)
+
+        try:
+            accounts = sorted(userdata_dir.iterdir())
+        except OSError:
+            continue
+
+        for account_dir in accounts:
+            if not account_dir.is_dir() or not account_dir.name.isdigit():
+                continue
+
+            s760 = account_dir / "760"
+            vdf_path = s760 / "screenshots.vdf"
+            if vdf_path.is_file():
+                _record_file(vdf_path)
+
+            remote_dir = s760 / "remote"
+            if remote_dir.is_dir():
+                _record_dir(remote_dir)
+                try:
+                    game_dirs = sorted(remote_dir.iterdir())
+                except OSError:
+                    game_dirs = []
+                for game_dir in game_dirs:
+                    if not game_dir.is_dir():
+                        continue
+                    shots_dir = game_dir / "screenshots"
+                    if shots_dir.is_dir():
+                        _record_dir(shots_dir)
+
+            clips_dir = account_dir / "gamerecordings" / "clips"
+            if clips_dir.is_dir():
+                _record_dir(clips_dir)
+
+    return hasher.hexdigest()[:16]
+
+
 def discover_screenshots(
     custom_paths: list[str] | None = None,
     resolve_online_names: bool | None = None,
