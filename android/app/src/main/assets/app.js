@@ -1,6 +1,7 @@
 (() => {
   const STORAGE_KEY = "steamvault_android_machines_v1";
   const ACTIVE_KEY = "steamvault_android_active_v1";
+  const RELEASES_API = "https://api.github.com/repos/itachi1621/SteamVault/releases/latest";
 
   const bridge = window.SteamVaultAndroid || null;
   const pendingCallbacks = new Map();
@@ -17,6 +18,14 @@
     }
   };
 
+  window.__svProgress = (action, done, total) => {
+    if (action === "save") {
+      batchSaveBtn.textContent = `Saving ${done}/${total}...`;
+    } else if (action === "share") {
+      batchShareBtn.textContent = `Preparing ${done}/${total}...`;
+    }
+  };
+
   function callBridge(method, ...args) {
     return new Promise((resolve) => {
       if (!bridge || typeof bridge[method] !== "function") {
@@ -27,6 +36,23 @@
       pendingCallbacks.set(id, resolve);
       bridge[method](id, ...args);
     });
+  }
+
+  function getAppVersion() {
+    try {
+      return (bridge && bridge.getAppVersion && bridge.getAppVersion()) || "1.2.0";
+    } catch {
+      return "1.2.0";
+    }
+  }
+
+  function compareSemver(a, b) {
+    const pa = String(a || "0").replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0);
+    const pb = String(b || "0").replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0);
+    for (let i = 0; i < 3; i++) {
+      if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+    }
+    return 0;
   }
 
   function normalizeBaseUrl(raw) {
@@ -66,6 +92,12 @@
     return `${Math.max(1, Math.round(bytes / 1024))} KB`;
   }
 
+  function gameInitials(name) {
+    const words = String(name || "SV").trim().split(/\s+/).filter(Boolean);
+    if (words.length >= 2) return (words[0][0] + words[1][0]).toUpperCase();
+    return String(name || "SV").slice(0, 2).toUpperCase();
+  }
+
   // State
   const state = {
     view: "machines", // "machines" | "games" | "media"
@@ -77,8 +109,11 @@
     media: [],
     filteredMedia: [],
     mediaFilter: "all",
+    selectMode: false,
+    selectedIds: new Set(),
     lbIndex: -1,
     pendingPinPeer: null,
+    updateDownloadUrl: "",
   };
 
   function loadMachines() {
@@ -105,6 +140,14 @@
   const machinesBtn = document.getElementById("machinesBtn");
   const refreshBtn = document.getElementById("refreshBtn");
 
+  const updateBanner = document.getElementById("updateBanner");
+  const updateBannerTitle = document.getElementById("updateBannerTitle");
+  const updateBannerSub = document.getElementById("updateBannerSub");
+  const updateDownloadBtn = document.getElementById("updateDownloadBtn");
+  const appVersionLabel = document.getElementById("appVersionLabel");
+  const updateStatusText = document.getElementById("updateStatusText");
+  const checkUpdateBtn = document.getElementById("checkUpdateBtn");
+
   const viewMachines = document.getElementById("viewMachines");
   const viewGames = document.getElementById("viewGames");
   const viewMedia = document.getElementById("viewMedia");
@@ -118,6 +161,16 @@
   const gameSearch = document.getElementById("gameSearch");
   const gamesStatus = document.getElementById("gamesStatus");
   const gamesGrid = document.getElementById("gamesGrid");
+
+  const normalFilterBar = document.getElementById("normalFilterBar");
+  const selectBar = document.getElementById("selectBar");
+  const selectedCountLabel = document.getElementById("selectedCountLabel");
+  const enterSelectBtn = document.getElementById("enterSelectBtn");
+  const selectAllBtn = document.getElementById("selectAllBtn");
+  const cancelSelectBtn = document.getElementById("cancelSelectBtn");
+  const batchActionBar = document.getElementById("batchActionBar");
+  const batchSaveBtn = document.getElementById("batchSaveBtn");
+  const batchShareBtn = document.getElementById("batchShareBtn");
 
   const mediaCount = document.getElementById("mediaCount");
   const mediaStatus = document.getElementById("mediaStatus");
@@ -149,14 +202,44 @@
     toastEl.textContent = msg;
     toastEl.classList.remove("hidden");
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => toastEl.classList.add("hidden"), 2400);
+    toastTimer = setTimeout(() => toastEl.classList.add("hidden"), 2500);
+  }
+
+  function exitSelectMode() {
+    state.selectMode = false;
+    state.selectedIds.clear();
+    updateSelectionUi();
+    if (state.view === "media") renderMedia();
+  }
+
+  function updateSelectionUi() {
+    const inSelect = state.selectMode && state.view === "media";
+    normalFilterBar.classList.toggle("hidden", inSelect);
+    selectBar.classList.toggle("hidden", !inSelect);
+
+    const count = state.selectedIds.size;
+    selectedCountLabel.textContent = `${count} selected`;
+
+    const showBatch = inSelect && count > 0;
+    batchActionBar.classList.toggle("hidden", !showBatch);
+    document.body.classList.toggle("has-batch-bar", showBatch);
+
+    batchSaveBtn.textContent = `Save (${count})`;
+    batchShareBtn.textContent = `Share (${count})`;
+    selectAllBtn.textContent =
+      count > 0 && count === state.filteredMedia.length ? "Clear All" : "Select All";
   }
 
   function setView(view) {
+    if (view !== "media" && state.selectMode) {
+      state.selectMode = false;
+      state.selectedIds.clear();
+    }
     state.view = view;
     viewMachines.classList.toggle("hidden", view !== "machines");
     viewGames.classList.toggle("hidden", view !== "games");
     viewMedia.classList.toggle("hidden", view !== "media");
+    updateSelectionUi();
 
     if (view === "machines") {
       backBtn.classList.add("hidden");
@@ -203,9 +286,49 @@
     return JSON.parse(res.body);
   }
 
+  async function checkForUpdates(silent) {
+    const current = getAppVersion();
+    appVersionLabel.textContent = `SteamVault Android v${current}`;
+    if (!silent) {
+      checkUpdateBtn.disabled = true;
+      updateStatusText.textContent = "Checking GitHub Releases...";
+    }
+    try {
+      const res = await callBridge("httpGet", RELEASES_API, "");
+      if (!res || res.status < 200 || res.status >= 300) {
+        throw new Error("Could not reach GitHub");
+      }
+      const data = JSON.parse(res.body);
+      const latestTag = data.tag_name || "";
+      const assets = Array.isArray(data.assets) ? data.assets : [];
+      const apk = assets.find((a) => /\.apk$/i.test(a.name));
+      const dlUrl = (apk && apk.browser_download_url) || data.html_url || "";
+
+      if (latestTag && compareSemver(latestTag, current) > 0) {
+        state.updateDownloadUrl = dlUrl;
+        updateBannerTitle.textContent = `SteamVault ${latestTag} available`;
+        updateBannerSub.textContent = `You are on v${current}. Tap to download the new APK.`;
+        updateBanner.classList.remove("hidden");
+        updateStatusText.textContent = `Update available: ${latestTag}`;
+        if (!silent) showToast(`Update ${latestTag} available!`);
+      } else {
+        updateBanner.classList.add("hidden");
+        updateStatusText.textContent = `Up to date (latest: ${latestTag || `v${current}`})`;
+        if (!silent) showToast("You're on the latest version!");
+      }
+    } catch (err) {
+      if (!silent) {
+        updateStatusText.textContent = `Update check failed: ${err.message}`;
+        showToast("Could not check for updates");
+      }
+    } finally {
+      if (!silent) checkUpdateBtn.disabled = false;
+    }
+  }
+
   function renderSavedMachines() {
     if (state.machines.length === 0) {
-      savedList.innerHTML = `<div class="empty-state">No saved machines yet. Tap <strong>Scan Local Network</strong> or <strong>Add IP / Tailscale</strong> above.</div>`;
+      savedList.innerHTML = `<div class="empty-state">No saved machines yet. Tap <strong>Scan Wi-Fi</strong> or <strong>Add IP / Tailscale</strong> above.</div>`;
       return;
     }
     savedList.innerHTML = state.machines
@@ -221,7 +344,7 @@
               <small>${escapeHtml(m.url)}${m.pin ? " • PIN saved" : ""}</small>
             </div>
             <div class="machine-actions">
-              <button class="btn btn-primary" data-connect-url="${escapeAttr(m.url)}" type="button">Open</button>
+              <button class="btn btn-primary btn-sm" data-connect-url="${escapeAttr(m.url)}" type="button">Open</button>
               <button class="btn btn-danger" data-delete-url="${escapeAttr(m.url)}" type="button" aria-label="Remove">&times;</button>
             </div>
           </div>
@@ -248,7 +371,7 @@
             <small>${escapeHtml(p.url)}${p.require_pin ? " • PIN required" : ""}</small>
           </div>
           <div class="machine-actions">
-            <button class="btn btn-primary" data-discovered-url="${escapeAttr(p.url)}" type="button">Connect</button>
+            <button class="btn btn-primary btn-sm" data-discovered-url="${escapeAttr(p.url)}" type="button">Connect</button>
           </div>
         </div>
       `
@@ -358,14 +481,20 @@
     const m = state.activeMachine;
     gamesGrid.innerHTML = list
       .map((g) => {
-        let coverUrl = "";
+        const candidates = [];
         if (g.has_local_header) {
-          coverUrl = withPin(`${m.url}/api/games/${encodeURIComponent(g.game_id)}/header`, m.pin);
-        } else if (g.cdn_header_url) {
-          coverUrl = g.cdn_header_url;
-        } else if (g.fallback_thumb_id) {
-          coverUrl = withPin(`${m.url}/api/screenshots/${encodeURIComponent(g.fallback_thumb_id)}/thumb`, m.pin);
+          candidates.push(withPin(`${m.url}/api/games/${encodeURIComponent(g.game_id)}/header`, m.pin));
         }
+        if (g.cdn_header_url) {
+          candidates.push(g.cdn_header_url);
+        }
+        if (g.fallback_thumb_id) {
+          candidates.push(withPin(`${m.url}/api/screenshots/${encodeURIComponent(g.fallback_thumb_id)}/thumb`, m.pin));
+        }
+        const primaryUrl = candidates[0] || "";
+        const fallbackUrl = candidates[1] || "";
+        const initials = gameInitials(g.name);
+
         const photoCount = g.image_count ?? Math.max(0, (g.screenshot_count || 0) - (g.video_count || 0));
         const videoCount = g.video_count || 0;
         const summary = [
@@ -377,8 +506,12 @@
 
         return `
           <button class="game-card" type="button" data-game-id="${escapeAttr(g.game_id)}">
-            <div class="game-cover">
-              ${coverUrl ? `<img src="${escapeAttr(coverUrl)}" alt="" loading="lazy" />` : ""}
+            <div class="game-cover" data-initials="${escapeAttr(initials)}">
+              ${
+                primaryUrl
+                  ? `<img src="${escapeAttr(primaryUrl)}" data-fallback="${escapeAttr(fallbackUrl)}" alt="" loading="lazy" />`
+                  : `<span class="game-cover-fallback">${escapeHtml(initials)}</span>`
+              }
             </div>
             <div class="game-body">
               <strong>${escapeHtml(g.name)}</strong>
@@ -388,11 +521,29 @@
         `;
       })
       .join("");
+
+    // Cleanly replace any broken cover image with fallback URL or monogram
+    gamesGrid.querySelectorAll(".game-cover img").forEach((img) => {
+      img.addEventListener("error", () => {
+        const fb = img.dataset.fallback;
+        if (fb && img.src !== fb) {
+          img.dataset.fallback = "";
+          img.src = fb;
+        } else {
+          const parent = img.parentElement;
+          if (parent) {
+            parent.innerHTML = `<span class="game-cover-fallback">${escapeHtml(parent.dataset.initials || "SV")}</span>`;
+          }
+        }
+      });
+    });
   }
 
   async function openGame(game) {
     state.activeGame = game;
     state.mediaFilter = "all";
+    state.selectMode = false;
+    state.selectedIds.clear();
     document.querySelectorAll(".seg-tab").forEach((t) => {
       t.classList.toggle("active", t.dataset.filter === "all");
     });
@@ -419,6 +570,7 @@
     });
     state.filteredMedia = filtered;
     mediaCount.textContent = `${filtered.length} ${filtered.length === 1 ? "item" : "items"}`;
+    updateSelectionUi();
 
     if (filtered.length === 0) {
       mediaGrid.innerHTML = "";
@@ -433,14 +585,50 @@
       .map((item, idx) => {
         const thumbUrl = withPin(`${m.url}/api/screenshots/${encodeURIComponent(item.id)}/thumb`, m.pin);
         const isVideo = item.media_type === "video";
+        const isSelected = state.selectedIds.has(item.id);
         return `
-          <button class="media-tile" type="button" data-media-idx="${idx}">
+          <button class="media-tile ${isSelected ? "selected" : ""}" type="button" data-media-idx="${idx}" data-media-id="${escapeAttr(item.id)}">
             <img src="${escapeAttr(thumbUrl)}" alt="" loading="lazy" />
+            ${
+              state.selectMode
+                ? `<span class="select-check">${isSelected ? "✓" : ""}</span>`
+                : ""
+            }
             ${isVideo ? `<span class="video-badge">▶ ${escapeHtml(formatDuration(item.duration_seconds))}</span>` : ""}
           </button>
         `;
       })
       .join("");
+  }
+
+  function toggleItemSelection(id) {
+    if (state.selectedIds.has(id)) {
+      state.selectedIds.delete(id);
+    } else {
+      state.selectedIds.add(id);
+    }
+    const tile = mediaGrid.querySelector(`.media-tile[data-media-id="${CSS.escape(id)}"]`);
+    if (tile) {
+      const selected = state.selectedIds.has(id);
+      tile.classList.toggle("selected", selected);
+      const check = tile.querySelector(".select-check");
+      if (check) check.textContent = selected ? "✓" : "";
+    }
+    updateSelectionUi();
+  }
+
+  function buildSelectedPayload() {
+    const m = state.activeMachine;
+    return state.filteredMedia
+      .filter((item) => state.selectedIds.has(item.id))
+      .map((item) => {
+        const isVideo = item.media_type === "video";
+        return {
+          url: `${m.url}/api/screenshots/${encodeURIComponent(item.id)}/${isVideo ? "video" : "image"}`,
+          filename: item.filename || (isVideo ? `${item.id}.mp4` : `${item.id}.jpg`),
+          mimeType: guessMime(item),
+        };
+      });
   }
 
   function openLightbox(idx) {
@@ -504,6 +692,10 @@
       pinModal.classList.add("hidden");
       return true;
     }
+    if (state.selectMode) {
+      exitSelectMode();
+      return true;
+    }
     if (state.view === "media") {
       setView("games");
       return true;
@@ -517,7 +709,11 @@
 
   // Event wiring
   backBtn.addEventListener("click", () => {
-    if (state.view === "media") setView("games");
+    if (state.selectMode) {
+      exitSelectMode();
+    } else if (state.view === "media") {
+      setView("games");
+    }
   });
 
   machinesBtn.addEventListener("click", () => {
@@ -537,6 +733,13 @@
       loadGames(true);
     } else if (state.view === "media" && state.activeGame) {
       openGame(state.activeGame);
+    }
+  });
+
+  checkUpdateBtn.addEventListener("click", () => checkForUpdates(false));
+  updateDownloadBtn.addEventListener("click", () => {
+    if (state.updateDownloadUrl && bridge && bridge.openExternalUrl) {
+      bridge.openExternalUrl(state.updateDownloadUrl);
     }
   });
 
@@ -664,10 +867,83 @@
     });
   });
 
+  enterSelectBtn.addEventListener("click", () => {
+    state.selectMode = true;
+    state.selectedIds.clear();
+    renderMedia();
+  });
+
+  cancelSelectBtn.addEventListener("click", exitSelectMode);
+
+  selectAllBtn.addEventListener("click", () => {
+    if (state.selectedIds.size === state.filteredMedia.length) {
+      state.selectedIds.clear();
+    } else {
+      state.filteredMedia.forEach((item) => state.selectedIds.add(item.id));
+    }
+    renderMedia();
+  });
+
+  // Long-press on a media tile enters multi-select mode
+  let longPressTimer = null;
+  let longPressFired = false;
+
+  mediaGrid.addEventListener("pointerdown", (e) => {
+    const tile = e.target.closest(".media-tile");
+    if (!tile || state.selectMode) return;
+    longPressFired = false;
+    longPressTimer = setTimeout(() => {
+      longPressFired = true;
+      state.selectMode = true;
+      state.selectedIds.add(tile.dataset.mediaId);
+      renderMedia();
+    }, 420);
+  });
+
+  mediaGrid.addEventListener("pointerup", () => clearTimeout(longPressTimer));
+  mediaGrid.addEventListener("pointermove", () => clearTimeout(longPressTimer));
+  mediaGrid.addEventListener("pointercancel", () => clearTimeout(longPressTimer));
+
   mediaGrid.addEventListener("click", (e) => {
     const tile = e.target.closest("[data-media-idx]");
     if (!tile) return;
-    openLightbox(Number(tile.dataset.mediaIdx));
+    if (longPressFired) {
+      longPressFired = false;
+      return;
+    }
+    if (state.selectMode) {
+      toggleItemSelection(tile.dataset.mediaId);
+    } else {
+      openLightbox(Number(tile.dataset.mediaIdx));
+    }
+  });
+
+  batchSaveBtn.addEventListener("click", async () => {
+    const payload = buildSelectedPayload();
+    if (payload.length === 0 || !state.activeMachine) return;
+    batchSaveBtn.disabled = true;
+    batchShareBtn.disabled = true;
+    batchSaveBtn.textContent = `Saving 0/${payload.length}...`;
+    const res = await callBridge("saveMultipleMedia", JSON.stringify(payload), state.activeMachine.pin || "");
+    batchSaveBtn.disabled = false;
+    batchShareBtn.disabled = false;
+    if (res && res.ok) {
+      exitSelectMode();
+    } else {
+      updateSelectionUi();
+    }
+  });
+
+  batchShareBtn.addEventListener("click", async () => {
+    const payload = buildSelectedPayload();
+    if (payload.length === 0 || !state.activeMachine) return;
+    batchSaveBtn.disabled = true;
+    batchShareBtn.disabled = true;
+    batchShareBtn.textContent = `Preparing 0/${payload.length}...`;
+    await callBridge("shareMultipleMedia", JSON.stringify(payload), state.activeMachine.pin || "");
+    batchSaveBtn.disabled = false;
+    batchShareBtn.disabled = false;
+    updateSelectionUi();
   });
 
   document.getElementById("lbCloseBtn").addEventListener("click", closeLightbox);
@@ -730,6 +1006,8 @@
   // Boot
   renderSavedMachines();
   updateMachinePill();
+  checkForUpdates(true);
+
   const lastUrl = localStorage.getItem(ACTIVE_KEY);
   const lastMachine = state.machines.find((m) => m.url === lastUrl);
   if (lastMachine) {

@@ -11,7 +11,7 @@ android {
         applicationId = "org.zerosystems.steamvault"
         minSdk = 24
         targetSdk = 35
-        versionCode = 120
+        versionCode = 121
         versionName = "1.2.0"
     }
 

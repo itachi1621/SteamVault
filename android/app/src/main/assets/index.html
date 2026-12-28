@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
     <title>SteamVault</title>
     <link rel="stylesheet" href="styles.css" />
   </head>
@@ -14,7 +14,7 @@
             <polyline points="15 18 9 12 15 6" />
           </svg>
         </button>
-        <img id="brandLogo" src="steamvault.svg" alt="" width="28" height="28" />
+        <img id="brandLogo" src="steamvault.svg" alt="" width="30" height="30" />
         <div class="topbar-title-wrap">
           <h1 id="topbarTitle">SteamVault</h1>
           <span id="topbarSub" class="topbar-sub">Local &amp; Tailscale</span>
@@ -35,6 +35,15 @@
       </div>
     </header>
 
+    <!-- Update Banner (auto-shown when a newer GitHub Release APK exists) -->
+    <div id="updateBanner" class="update-banner hidden">
+      <div class="update-banner-text">
+        <strong id="updateBannerTitle">Update available</strong>
+        <span id="updateBannerSub">A newer SteamVault Android APK is ready.</span>
+      </div>
+      <button id="updateDownloadBtn" class="btn btn-primary btn-xs" type="button">Download</button>
+    </div>
+
     <main class="main-wrap">
       <!-- Machines / Connect View -->
       <section id="viewMachines" class="view">
@@ -49,7 +58,7 @@
                 <path d="M8.53 16.11a6 6 0 0 1 6.95 0" />
                 <line x1="12" y1="20" x2="12.01" y2="20" />
               </svg>
-              Scan Local Network
+              Scan Wi-Fi
             </button>
             <button id="openAddModalBtn" class="btn btn-secondary" type="button">Add IP / Tailscale</button>
           </div>
@@ -65,6 +74,19 @@
           <div class="section-label">Saved Machines</div>
           <div id="savedList" class="machine-list"></div>
         </div>
+
+        <div class="list-section">
+          <div class="section-label">App &amp; Updates</div>
+          <div class="machine-card update-card">
+            <div class="machine-info">
+              <strong id="appVersionLabel">SteamVault Android v1.2.0</strong>
+              <small id="updateStatusText">Tap to check GitHub Releases for updates</small>
+            </div>
+            <div class="machine-actions">
+              <button id="checkUpdateBtn" class="btn btn-secondary btn-sm" type="button">Check Updates</button>
+            </div>
+          </div>
+        </div>
       </section>
 
       <!-- Games Library View -->
@@ -78,18 +100,36 @@
 
       <!-- Media Gallery View -->
       <section id="viewMedia" class="view hidden">
-        <div class="filter-bar">
+        <div class="filter-bar" id="normalFilterBar">
           <div class="seg-tabs">
             <button class="seg-tab active" data-filter="all" type="button">All</button>
             <button class="seg-tab" data-filter="image" type="button">Photos</button>
             <button class="seg-tab" data-filter="video" type="button">Clips</button>
           </div>
-          <span id="mediaCount" class="media-count">0 items</span>
+          <div class="filter-right">
+            <span id="mediaCount" class="media-count">0 items</span>
+            <button id="enterSelectBtn" class="btn btn-secondary btn-xs" type="button">Select</button>
+          </div>
         </div>
+
+        <div class="select-bar hidden" id="selectBar">
+          <span id="selectedCountLabel" class="selected-label">0 selected</span>
+          <div class="select-bar-actions">
+            <button id="selectAllBtn" class="btn btn-secondary btn-xs" type="button">Select All</button>
+            <button id="cancelSelectBtn" class="btn btn-secondary btn-xs" type="button">Cancel</button>
+          </div>
+        </div>
+
         <div id="mediaStatus" class="empty-state hidden"></div>
         <div id="mediaGrid" class="media-grid"></div>
       </section>
     </main>
+
+    <!-- Floating Multi-Select Action Bar -->
+    <div id="batchActionBar" class="batch-bar hidden">
+      <button id="batchSaveBtn" class="btn btn-secondary" type="button">Save Selected</button>
+      <button id="batchShareBtn" class="btn btn-primary" type="button">Share Selected</button>
+    </div>
 
     <!-- Add Machine Modal -->
     <div id="addModal" class="modal hidden" role="dialog" aria-modal="true">
