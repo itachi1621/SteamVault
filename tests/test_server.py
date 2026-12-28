@@ -167,3 +167,28 @@ def test_incremental_change_detection(tmp_path, monkeypatch):
     assert c2["changed"] is True
     assert c2["total_games"] == 3
     assert c2["total_screenshots"] == 5
+
+
+def test_refresh_linux_desktop_icon(tmp_path, monkeypatch):
+    import sys
+    from app.updater import _refresh_linux_desktop_icon
+
+    if not sys.platform.startswith("linux"):
+        return
+
+    fake_home = tmp_path / "home"
+    app_dir = fake_home / ".local" / "share" / "applications"
+    app_dir.mkdir(parents=True)
+    desktop = app_dir / "steamvault.desktop"
+    desktop.write_text("[Desktop Entry]\nName=SteamVault\nIcon=/old/path/steamvault.svg\n", encoding="utf-8")
+
+    assets_dir = tmp_path / "assets"
+    assets_dir.mkdir()
+    (assets_dir / "steamvault.png").write_bytes(b"\x89PNG\r\n\x1a\nNEWICON")
+
+    monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
+    assert _refresh_linux_desktop_icon(assets_dir) is True
+
+    installed = fake_home / ".local" / "share" / "icons" / "hicolor" / "256x256" / "apps" / "steamvault.png"
+    assert installed.read_bytes() == b"\x89PNG\r\n\x1a\nNEWICON"
+    assert f"Icon={installed}" in desktop.read_text(encoding="utf-8")

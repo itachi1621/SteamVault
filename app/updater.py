@@ -91,6 +91,72 @@ def check_for_update() -> dict[str, Any]:
     }
 
 
+def _refresh_linux_desktop_icon(assets_dir: Path | None = None) -> bool:
+    """Sync the installed Linux desktop icon and refresh GTK/GNOME icon caches."""
+    if not sys.platform.startswith("linux"):
+        return False
+
+    src_dir = assets_dir or (PROJECT_ROOT / "assets")
+    if not src_dir.is_dir():
+        return False
+
+    home = Path.home()
+    hicolor_root = home / ".local" / "share" / "icons" / "hicolor"
+    icon_png_dir = hicolor_root / "256x256" / "apps"
+    icon_svg_dir = hicolor_root / "scalable" / "apps"
+    app_dir = home / ".local" / "share" / "applications"
+    desktop_file = app_dir / "steamvault.desktop"
+
+    # only update user icon dirs if SteamVault was installed as a desktop app (or icon already exists)
+    if not desktop_file.is_file() and not (icon_png_dir / "steamvault.png").is_file():
+        return False
+
+    updated = False
+    try:
+        png_src = src_dir / "steamvault.png"
+        svg_src = src_dir / "steamvault.svg"
+        installed_png = icon_png_dir / "steamvault.png"
+
+        if png_src.is_file():
+            icon_png_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(png_src, installed_png)
+            updated = True
+
+        if svg_src.is_file():
+            icon_svg_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(svg_src, icon_svg_dir / "steamvault.svg")
+            updated = True
+
+        if updated and desktop_file.is_file():
+            text = desktop_file.read_text(encoding="utf-8", errors="ignore")
+            if installed_png.is_file():
+                new_text = re.sub(
+                    r"^Icon=.*$",
+                    f"Icon={installed_png}",
+                    text,
+                    flags=re.MULTILINE,
+                )
+                if new_text != text:
+                    desktop_file.write_text(new_text, encoding="utf-8")
+            # bump mtime so GNOME Shell / Ubuntu Dock reloads the icon immediately
+            os.utime(desktop_file, None)
+
+        if updated:
+            if shutil.which("gtk-update-icon-cache"):
+                subprocess.run(
+                    ["gtk-update-icon-cache", "-f", "-t", str(hicolor_root)],
+                    capture_output=True,
+                )
+            if shutil.which("update-desktop-database") and app_dir.is_dir():
+                subprocess.run(
+                    ["update-desktop-database", str(app_dir)],
+                    capture_output=True,
+                )
+    except Exception:
+        return False
+    return updated
+
+
 def _restart_background_service_if_active() -> bool:
     """Restart the persistent LAN sharing/discovery background service if it is running."""
     cfg = load_config()
@@ -153,12 +219,14 @@ def apply_update() -> dict[str, Any]:
                 text=True,
             )
 
+        icon_refreshed = _refresh_linux_desktop_icon(PROJECT_ROOT / "assets")
         svc_restarted = _restart_background_service_if_active()
         svc_note = " Background sharing/discovery service was also restarted." if svc_restarted else ""
         return {
             "updated": True,
             "restart_required": True,
             "service_restarted": svc_restarted,
+            "icon_refreshed": icon_refreshed,
             "version": latest,
             "message": f"Updated to v{latest}.{svc_note} Close and reopen SteamVault to use the new version.",
         }
@@ -215,12 +283,15 @@ def apply_update() -> dict[str, Any]:
             shutil.copy2(new_bin, staged)
             staged.chmod(staged.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
             os.replace(staged, current_exe)
+            extracted_assets = next((p.parent for p in extract_dir.rglob("steamvault.png")), None)
+            icon_refreshed = _refresh_linux_desktop_icon(extracted_assets)
             svc_restarted = _restart_background_service_if_active()
             svc_note = " Background sharing/discovery service was also restarted." if svc_restarted else ""
             return {
                 "updated": True,
                 "restart_required": True,
                 "service_restarted": svc_restarted,
+                "icon_refreshed": icon_refreshed,
                 "version": latest,
                 "message": f"Updated binary to v{latest}.{svc_note} Close and reopen SteamVault to use the new version.",
             }
