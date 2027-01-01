@@ -733,6 +733,7 @@ body.has-batch-bar .main-wrap {
   place-items: center;
   overflow: hidden;
   padding: 8px;
+  touch-action: pan-y;
 }
 
 .lb-stage img,
@@ -741,6 +742,18 @@ body.has-batch-bar .main-wrap {
   max-height: 100%;
   object-fit: contain;
   border-radius: 8px;
+  will-change: transform, opacity;
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
+}
+
+.lb-stage.swiping img,
+.lb-stage.swiping video {
+  transition: none;
+}
+
+.lb-nav .icon-btn:disabled {
+  opacity: 0.32;
+  pointer-events: none;
 }
 
 .lb-bottom {

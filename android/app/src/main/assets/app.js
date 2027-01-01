@@ -40,9 +40,9 @@
 
   function getAppVersion() {
     try {
-      return (bridge && bridge.getAppVersion && bridge.getAppVersion()) || "1.3.3";
+      return (bridge && bridge.getAppVersion && bridge.getAppVersion()) || "1.3.4";
     } catch {
-      return "1.3.3";
+      return "1.3.4";
     }
   }
 
@@ -646,16 +646,22 @@
 
     lbTitle.textContent = item.filename || item.game_name || "Capture";
     lbSub.textContent = [
+      `${idx + 1} / ${state.filteredMedia.length}`,
       isVideo ? `Video • ${formatDuration(item.duration_seconds)}` : "Screenshot",
       formatSize(item.size_bytes),
     ]
       .filter(Boolean)
       .join(" • ");
 
+    const prevBtn = document.getElementById("lbPrevBtn");
+    const nextBtn = document.getElementById("lbNextBtn");
+    if (prevBtn) prevBtn.disabled = idx <= 0;
+    if (nextBtn) nextBtn.disabled = idx >= state.filteredMedia.length - 1;
+
     if (isVideo) {
       lbStage.innerHTML = `<video src="${escapeAttr(fullUrl)}" controls playsinline autoplay></video>`;
     } else {
-      lbStage.innerHTML = `<img src="${escapeAttr(fullUrl)}" alt="" />`;
+      lbStage.innerHTML = `<img src="${escapeAttr(fullUrl)}" alt="" draggable="false" />`;
     }
 
     lightbox.classList.remove("hidden");
@@ -980,6 +986,80 @@
   document.getElementById("lbNextBtn").addEventListener("click", () => {
     if (state.lbIndex < state.filteredMedia.length - 1) openLightbox(state.lbIndex + 1);
   });
+
+  // Swipe left/right on lightbox stage to navigate to next/previous capture
+  let lbTouchStartX = 0;
+  let lbTouchStartY = 0;
+  let lbSwipeDx = 0;
+  let lbSwipeActive = false;
+  let lbSwipeAxis = null; // "x" | "y" | null
+
+  function getLbMediaEl() {
+    return lbStage.querySelector("img, video");
+  }
+
+  lbStage.addEventListener(
+    "touchstart",
+    (e) => {
+      if (e.touches.length !== 1 || lightbox.classList.contains("hidden")) return;
+      lbTouchStartX = e.touches[0].clientX;
+      lbTouchStartY = e.touches[0].clientY;
+      lbSwipeDx = 0;
+      lbSwipeActive = true;
+      lbSwipeAxis = null;
+    },
+    { passive: true }
+  );
+
+  lbStage.addEventListener(
+    "touchmove",
+    (e) => {
+      if (!lbSwipeActive || e.touches.length !== 1) return;
+      const dx = e.touches[0].clientX - lbTouchStartX;
+      const dy = e.touches[0].clientY - lbTouchStartY;
+
+      if (!lbSwipeAxis) {
+        if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+        lbSwipeAxis = Math.abs(dx) >= Math.abs(dy) ? "x" : "y";
+      }
+      if (lbSwipeAxis !== "x") return;
+
+      const canPrev = state.lbIndex > 0;
+      const canNext = state.lbIndex < state.filteredMedia.length - 1;
+      const atEdge = (dx > 0 && !canPrev) || (dx < 0 && !canNext);
+      lbSwipeDx = atEdge ? dx * 0.25 : dx;
+
+      const mediaEl = getLbMediaEl();
+      if (mediaEl) {
+        lbStage.classList.add("swiping");
+        mediaEl.style.transform = `translateX(${lbSwipeDx.toFixed(1)}px)`;
+        mediaEl.style.opacity = String(Math.max(0.45, 1 - Math.abs(lbSwipeDx) / 420));
+      }
+    },
+    { passive: true }
+  );
+
+  function finishLbSwipe() {
+    if (!lbSwipeActive) return;
+    lbSwipeActive = false;
+    lbStage.classList.remove("swiping");
+    const mediaEl = getLbMediaEl();
+    const threshold = 55;
+
+    if (lbSwipeAxis === "x" && lbSwipeDx <= -threshold && state.lbIndex < state.filteredMedia.length - 1) {
+      openLightbox(state.lbIndex + 1);
+    } else if (lbSwipeAxis === "x" && lbSwipeDx >= threshold && state.lbIndex > 0) {
+      openLightbox(state.lbIndex - 1);
+    } else if (mediaEl) {
+      mediaEl.style.transform = "";
+      mediaEl.style.opacity = "";
+    }
+    lbSwipeDx = 0;
+    lbSwipeAxis = null;
+  }
+
+  lbStage.addEventListener("touchend", finishLbSwipe);
+  lbStage.addEventListener("touchcancel", finishLbSwipe);
 
   lbSaveBtn.addEventListener("click", async () => {
     const item = getActiveLightboxItem();
